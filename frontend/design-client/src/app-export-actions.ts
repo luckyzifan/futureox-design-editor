@@ -16,6 +16,7 @@ import { saveSingleExportBytes } from './export-delivery'
 import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
 import { ExportOwner, commitExportEdits, type ExportRequest } from './export-ownership'
 import { exportFileName } from './export-names'
+import { pngRenderDocument } from './png-render-document'
 
 import type { Dispatch, SetStateAction } from 'react'
 import type { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
@@ -60,7 +61,9 @@ export function createExportActions({
       const result = format === 'visual-svg'
         ? await module.exportVisualSvg(activeRequest.document, activeRequest.page)
         : format === 'png' && typeof module.createExportSession === 'function'
-          ? await exports.runWithSession(activeRequest, module.createExportSession, session => session.exportImage(activeRequest.page, 'png', 2, undefined, target))
+          ? await exports.runWithSession(activeRequest,
+            (document, signal) => module.createExportSession(pngRenderDocument(document), signal),
+            session => session.exportImage(activeRequest.page, 'png', 2, undefined, target))
           : await module.exportImage(activeRequest.document, activeRequest.page, format, format === 'svg' ? 1 : 2, undefined, activeRequest.signal, target)
       if (exports.publish(request, result)) { trace.result(ActionOutcome.observed); editor.notify('导出文件已生成', { key: 'exportFileReady' }) } else trace.result(ActionOutcome.cancelled, ActionReason.superseded)
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation);

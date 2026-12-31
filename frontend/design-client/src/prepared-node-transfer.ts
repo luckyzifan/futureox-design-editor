@@ -1,11 +1,11 @@
-import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImages } from './prepared-sketch-images'
+import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImageBlocks, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, reuseInlineImages, type InlineImage } from './prepared-inline-images'
 import { DIRECT_DOCUMENT_TEXT_UNITS, DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES as targetBytes, receiveDocumentText, sendDocumentText, type DocumentText } from './document-text-transfer'
 import { documentCapacity, utf8Bytes } from './document-capacity'
 import { detachArrayBuffer, detachStandaloneBuffer } from './replace-root-document-id'
 import type { DesignDocument, DesignNode, Paint } from './model'
-import { isEmbeddedRasterUri } from './embedded-raster'
+import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
 import { freezeTrustedJsonDocumentInTasks, immutableDocument } from './immutable-document'
 import { isRasterReference } from './raster-assets'
 
@@ -226,6 +226,16 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   self.postMessage({ kind: 'prepared-rows', header: wrap(header), stream }, { transfer: [port2] })
 }
 
+// Match the payload only. Keep the incoming MIME type, using a constant
+// header so it cannot retain the first decoded raster block.
+function rasterReader(shared: SketchImageBlocks, length: number, first: string) {
+  const header = EMBEDDED_RASTER_PREFIXES.find(value => first.startsWith(value))
+  if (!header) return
+  const read = shared(length, header, 'raster')
+  if (read) return (piece: string, at: number) =>
+    read(at ? piece : piece.slice(header.length), at + piece.length === length) ?? piece
+}
+
 // A slice of the previous URI would keep its entire backing string alive
 // in the new document. Only a late mismatch needs this copy. Every matched
 // credit before it was a full block of validated ASCII.
@@ -293,7 +303,7 @@ export function receivePrepared(
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
   const containers = document.designSystem?.sketchContainers
-  const shared = stream.sketchImages && stream.inlineImages ? sketchImageBlocks() : undefined
+  const shared = stream.sketchImages && (stream.inlineImages || rasterCount) ? sketchImageBlocks() : undefined
   const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
     stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages), shared,
   )
@@ -322,7 +332,7 @@ export function receivePrepared(
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
   const previous = rasterCount ? previousTable(lastRasters) : undefined
-  let partial: { key: string; length: number; at: number; uri: string } | undefined
+  let partial: { key: string; length: number; at: number; uri: string; read?: ReturnType<typeof rasterReader> } | undefined
   const close = () => {
     closed = true
     partial = undefined
@@ -418,15 +428,19 @@ export function receivePrepared(
         if (next < length) port.postMessage({ offset, at: next, buffer: bytes.buffer }, [bytes.buffer])
         else detachStandaloneBuffer(bytes)
         if (at ? !/^[A-Za-z0-9+/=]+$/.test(piece) : !isEmbeddedRasterUri(piece)) throw invalid()
-        let uri = piece
-        if (prefix !== undefined) uri = prefix.length === length ? prefix : prefix + piece
+        let uri = piece, read = partial?.read
+        if (prefix !== undefined) uri = prefix.length === length ? prefix : prefix + (read?.(piece, at) ?? piece)
         else {
           const table = previous?.deref()
           const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
           if (typeof candidate === 'string' && candidate.length === length && candidate.startsWith(piece)) uri = candidate
+          else if (shared) {
+            read = rasterReader(shared, length, piece)
+            if (read) uri = read(piece, at)
+          }
         }
         if (next < length) {
-          partial = { key, length, at: next, uri }
+          partial = { key, length, at: next, uri, read }
           return
         }
         partial = undefined
@@ -438,7 +452,8 @@ export function receivePrepared(
       if (images) {
         // Single-block images arrive as independent strings on every reopen.
         // Keep validation and accounting on the incoming bytes. Only an exact
-        // match from the preceding immutable table may supply the storage.
+        // match from the preceding immutable table or current archive may
+        // supply the storage.
         const table = chunked ? undefined : previous?.deref()
         let blockBytes = 0
         for (const key of keys) {
@@ -448,7 +463,9 @@ export function receivePrepared(
           remainingRasterBytes -= incoming.length
           if (remainingRasterBytes < 0 || (!chunked && (blockBytes > targetBytes || !isEmbeddedRasterUri(incoming)))) throw invalid()
           const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
-          const uri = candidate === incoming ? candidate : incoming
+          let uri = incoming
+          if (candidate === incoming) uri = candidate
+          else if (!chunked && shared) uri = rasterReader(shared, incoming.length, incoming)?.(incoming, 0) ?? incoming
           if (wire) {
             const next = wire.parts[offset + 1]
             if (!wire.parts[offset].endsWith('"' + key + '":"') || typeof next !== 'string' || next[0] !== '"' ||

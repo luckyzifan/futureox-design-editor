@@ -12,7 +12,9 @@ const key = 'images/图片🖌.png'
 const prefix = 'data:image/png;base64,'
 // Beyond the previous-document comparison limit. End just past a text block
 // so the archive and paint arrive with different cut points and tail lengths.
-const size = 9 * 1024 * 1024 + 128
+const inlineSize = 9 * 1024 * 1024 + 128
+const rasterSize = 16 * 1024 * 1024 + 128
+const ref = 'fd-raster:00000000-0000-4000-8000-000000000001'
 type Header = Parameters<typeof receivePrepared>[1]
 
 function wire(header: Header, first: boolean) {
@@ -20,17 +22,19 @@ function wire(header: Header, first: boolean) {
   return '\n' + JSON.stringify(first ? { designSystem: doc.designSystem, ...doc } : doc) + ' '
 }
 
-async function receive(first: boolean, different: boolean) {
+async function receive(first: boolean, different: boolean, raster = false) {
+  const size = raster ? rasterSize : inlineSize
   const data = 'A'.repeat(size - 4) + 'Ag=='
   const row = node('rectangle')
   row.id = 'photo'
   const image = prefix + (different ? data.slice(0, -4) + 'Aw==' : data)
-  const fill = { ...paint('#ffffff', 'image'), image }
+  const fill = { ...paint('#ffffff', 'image'), image: raster ? ref : image }
   if (first) row.fills = [fill]
   else row.strokes = [{ ...stroke(), paint: fill }]
-  const document = { ...blank('存档'), nodes: { photo: row }, designSystem: {
-    ...emptySystem(), sketchContainers: { sketchAssetImageBytes: { [key]: data } },
-  } }
+  const archive = { sketchContainers: { sketchAssetImageBytes: { [key]: data } } }
+  const assets = raster ? { rasterAssets: { [ref]: image } } : {}
+  const designSystem = { ...emptySystem(), ...(first ? { ...archive, ...assets } : { ...assets, ...archive }) }
+  const document = { ...blank('存档'), nodes: { photo: row }, designSystem }
   document.pages[0].children = [row.id]
   const source = { document, validatedJson: '' }
   source.validatedJson = wire(source, first)
@@ -42,26 +46,41 @@ async function receive(first: boolean, different: boolean) {
   finally { vi.unstubAllGlobals() }
   const { header, stream } = reply
   try {
-    expect(stream.inlineImages).toHaveLength(1)
+    if (raster) {
+      expect(stream.inlineImages).toBeUndefined()
+      expect(stream.rasterCount).toBe(1)
+      expect(stream.sketchImages?.fragment).toBe(first ? 0 : 1)
+    } else expect(stream.inlineImages).toHaveLength(1)
     expect(stream.sketchImages?.lengths[key]).toBe(size)
     await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    if (raster) {
+      // Validate the exact wire before releasing it, as the editor does on
+      // the first edit. Measure only the live document, without the wire.
+      expect(header.validatedJson === source.validatedJson).toBe(true)
+      header.validatedJson = ''
+    }
     return header
   } finally { stream.port.close() }
 }
 
-test.each([true, false])('#8066/#8067 share identical Sketch archive and paint bytes only (archive first: %s)', async first => {
+function heapSampler() {
   const gc = (globalThis as { gc?: () => void }).gc ?? (() => {
     setFlagsFromString('--expose_gc')
     try { return runInNewContext('gc') as () => void }
     finally { setFlagsFromString('--no-expose_gc') }
   })()
-  const retained = async () => {
+  return async () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     gc()
     await new Promise(resolve => setTimeout(resolve, 0))
     gc()
     return process.memoryUsage().heapUsed
   }
+}
+
+test.each([true, false])('#8066/#8067 share identical Sketch archive and paint bytes only (archive first: %s)', async first => {
+  const size = inlineSize
+  const retained = heapSampler()
   const start = await retained()
   const same = await receive(first, false)
   const shared = await retained()
@@ -82,6 +101,26 @@ test.each([true, false])('#8066/#8067 share identical Sketch archive and paint b
   expect(shared - start).toBeLessThan(1.4 * size)
 })
 
+test.each([true, false])('#8066/#8067 share Sketch bytes across raster credits (archive first: %s)', async first => {
+  const retained = heapSampler()
+  const start = await retained()
+  const same = await receive(first, false, true)
+  const shared = await retained()
+  const edit = await receive(first, true, true)
+  const distinct = await retained()
+  // A one-byte edit in the last credit must keep the new tail. All earlier
+  // matching credits can still use blocks owned by the current archive.
+  for (const result of [same, edit]) {
+    const system = result.document.designSystem!
+    const archive = system.sketchContainers!.sketchAssetImageBytes as Record<string, string>
+    const body = 'A'.repeat(rasterSize - 4)
+    expect(archive[key] === body + 'Ag==').toBe(true)
+    expect(system.rasterAssets![ref] === prefix + body + (result === same ? 'Ag==' : 'Aw==')).toBe(true)
+  }
+  expect(shared - start).toBeLessThan(1.4 * rasterSize)
+  expect(distinct - shared).toBeLessThan(1.4 * rasterSize)
+})
+
 test('a length hit requires every byte, keeps the receiving MIME type and respects previous-document hits', () => {
   const shared = sketchImageBlocks()
   const body = 'A'.repeat(128 * 1024) + 'Ag=='
@@ -100,5 +139,11 @@ test('a length hit requires every byte, keeps the receiving MIME type and respec
   }
   expect(compare(body, header + body)).toBeUndefined()
   expect(compare(body)).toBe(header + body)
+  const read = shared(body.length + header.length, header, 'raster')!
+  expect(read(body.slice(0, 45678), false)).toBe(header + body.slice(0, 45678))
+  expect(read('B', false)).toBeUndefined()
+  expect(read(body.slice(45679), true)).toBeUndefined()
+  expect(shared(body.length + header.length + 4, header, 'raster')).toBeUndefined()
+  expect(shared(body.length + header.length, header, 'raster')!(body, true)).toBe(header + body)
   expect(sketchImageBlocks()(body.length)!(body, true)).toBeUndefined()
 })

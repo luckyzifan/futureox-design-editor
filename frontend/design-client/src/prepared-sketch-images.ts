@@ -51,17 +51,19 @@ export function planSketchImages(source: string[], images: unknown, threshold: n
   }
 }
 
-// One index per transfer. An original Sketch member and an inline paint
+// One index per transfer. An original Sketch member and a paint or raster
 // can contain the same base64 with different credit boundaries. Remember
 // one sequence of already-owned blocks per length, never a joined key.
 export function sketchImageBlocks() {
   const samples = new Map<number, string[]>()
-  return (length: number, header = '') => {
+  return (length: number, header = '', mode: 'whole' | 'raster' = 'whole') => {
     const size = length - header.length
-    // Only streamed paints can participate. Ignore tiny archive entries.
+    // Ignore tiny archive entries.
     if (size < 64 * 1024) return
     const sample = samples.get(size)
     if (!sample) {
+      // Rasters arrive after the text. Never index a second table.
+      if (mode === 'raster') return
       const blocks: string[] = []
       return (piece: string, last: boolean, prior?: string) => {
         blocks.push(piece)
@@ -73,6 +75,7 @@ export function sketchImageBlocks() {
     let index = 0, offset = 0, matched = true
     return (piece: string, last: boolean, prior?: string) => {
       if (!matched || (last && prior)) return
+      let credit = index || offset ? '' : header
       for (let at = 0; at < piece.length;) {
         const block = sample[index]
         if (!block) { matched = false; return }
@@ -81,10 +84,14 @@ export function sketchImageBlocks() {
           matched = false
           return
         }
+        // Every verified slice belongs to the current document. Reuse it
+        // immediately so a late edit never requires copying the prefix.
+        if (mode === 'raster') credit += block.slice(offset, offset + count)
         at += count
         offset += count
         if (offset === block.length) { index++; offset = 0 }
       }
+      if (mode === 'raster') return credit
       if (!last || index !== sample.length || offset) return
       // Rebuild a rope only on an exact match. Never flatten an image-sized
       // string to compare it or slice a prefix off a previous document.

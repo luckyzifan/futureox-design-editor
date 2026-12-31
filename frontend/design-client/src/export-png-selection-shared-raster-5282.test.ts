@@ -6,6 +6,9 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { blank, node, paint, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { Editor } from './engine'
+import { prepareDocument } from './prepared-document'
+import { freezeOwnedDocument, immutableDocument, indexPreparedRows, pagedDocument, tableIdentity } from './immutable-document'
+import { pngRenderDocument } from './png-render-document'
 import { initializePicking } from './kernel/picking'
 import { createExportActions } from './app-export-actions'
 import { ExportOwner } from './export-ownership'
@@ -20,6 +23,7 @@ class CpuWorker {
   onmessage?: (event: { data: Record<string, unknown> }) => void
   onerror?: (event: { message: string }) => void
   private engine = new VectorEngine()
+  documentUnits = 0
   terminated = false
   static failWith: string | undefined
   static hold = false
@@ -31,7 +35,10 @@ class CpuWorker {
       if (this.terminated) return
       try {
         if (CpuWorker.failWith) throw new Error(CpuWorker.failWith)
-        if (request.document) this.engine.load_document(request.document)
+        if (request.document) {
+          this.documentUnits = request.document.length
+          this.engine.load_document(request.document)
+        }
         const bytes = this.engine.render_region_png(JSON.stringify({
           pageId: request.options.pageId,
           ...request.options.exportRegion,
@@ -98,6 +105,82 @@ function exportActions(editor: Editor, owner: ExportOwner) {
     sketchImageAppearanceBusy: false, setSketchImageAppearanceBusy: () => {},
   })
 }
+
+test('#8080 PNG keeps small or unknown archives intact and shares paged nodes and render metadata', () => {
+  const source = (images: unknown) => {
+    const doc = blank('Archive')
+    doc.designSystem = { ...emptySystem(), sketchContainers: { sketchAssetImageBytes: images, nodeMetadata: { version: 1 } } }
+    return doc
+  }
+  const size = 16 * 1024 * 1024
+  const data = 'A'.repeat(size + 4)
+  for (const table of [{ 'images/a': data.slice(4) }, { unknown: data }, { 'images/a': data, 'images/b': 42 }]) {
+    const doc = source(table)
+    expect(freezeOwnedDocument(doc)).toBe(true)
+    expect(pngRenderDocument(doc)).toBe(doc)
+  }
+  const doc = source({ 'images/a': data })
+  expect(pngRenderDocument(doc)).toBe(doc)
+  for (let i = 0; i < 512; i++) {
+    const row = node('rectangle')
+    doc.nodes[row.id] = row
+    doc.pages[0].children.push(row.id)
+  }
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  indexPreparedRows(doc)
+  expect(pagedDocument(doc)).toBe(true)
+  const projected = pngRenderDocument(doc)
+  expect(immutableDocument(projected)).toBe(true)
+  expect(tableIdentity(projected)).toBe(tableIdentity(doc))
+  expect(projected.designSystem!.sketchContainers!.nodeMetadata).toBe(doc.designSystem!.sketchContainers!.nodeMetadata)
+  expect(projected.designSystem!.sketchContainers!.sketchAssetImageBytes).toBeUndefined()
+  expect(doc.designSystem!.sketchContainers!.sketchAssetImageBytes).toBeDefined()
+})
+
+test('#8080 menu PNG skips large Sketch archive bytes without changing shared raster pixels or the editor', async () => {
+  installEnvironment()
+  const doc = blank('Archive')
+  doc.schemaVersion = 38
+  doc.designSystem = { ...emptySystem(), rasterAssets: {} }
+  const key = 'images/duplicate.png'
+  const data = 'A'.repeat(16 * 1024 * 1024 + 4)
+  doc.designSystem.rasterAssets![RASTER_KEY] = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPIe20OAANbAZFPJlEKAAAAAElFTkSuQmCC'
+  doc.designSystem.sketchContainers = { sketchAssetImageBytes: { [key]: data } }
+  const cover = node('rectangle', 4, 4, 32, 32)
+  doc.pages[0].children = [cover.id]
+  doc.nodes[cover.id] = cover
+  cover.fills = [{ ...paint('#ffffff', 'image'), image: RASTER_KEY }]
+  const editor = new Editor(blank('Initial'))
+  expect(editor.load(prepareDocument(doc))).toBe(true)
+  const original = editor.state.doc
+  const assets: Blob[] = []
+  const owner = new ExportOwner({
+    createObjectURL: blob => { assets.push(blob); return 'blob:cover' },
+    revokeObjectURL: () => {},
+  })
+  owner.activate(editor)
+  try {
+    await exportActions(editor, owner).generateExport('png')
+    expect(assets, editor.state.message).toHaveLength(1)
+    const bytes = Buffer.from(await assets[0].arrayBuffer())
+    const reference = new VectorEngine()
+    try {
+      reference.load_document(JSON.stringify(original))
+      const expected = reference.render_region_png(JSON.stringify({
+        pageId: doc.pages[0].id, bounds: { x: -36, y: -36, width: 112, height: 112 }, scale: 2,
+      }))
+      expect(bytes.equals(Buffer.from(expected))).toBe(true)
+    } finally { reference.free() }
+    expect(editor.state.doc).toBe(original)
+    const archive = original.designSystem!.sketchContainers!.sketchAssetImageBytes as Record<string, string>
+    expect(archive[key] === data).toBe(true)
+    expect(workers[0].documentUnits).toBeGreaterThan(0)
+    expect(workers[0].documentUnits).toBeLessThan(data.length)
+  } finally {
+    owner.dispose()
+    editor.dispose()
+  }
+})
 
 test('export PNG @2x selection keeps the active shared-raster page/layers and returns exact selection pixels', async () => {
   installEnvironment()
