@@ -70,6 +70,20 @@ function matchImages(
         return
       }
       if (!isEmbeddedRasterUri(image)) return
+      if (!fragment && !cursor) {
+        // FD sorts designSystem before nodes. A style image can otherwise
+        // pin pending to an unrelated URI, even across a raster gap. The
+        // first table is only a search hint. Still require exact matches.
+        const nodeTable = /"nodes"\s*:\s*\{/
+        for (let i = 0; i < source.length; i++) {
+          const start = source[i].search(nodeTable)
+          if (start < 0) continue
+          fragment = i
+          json = source[i]
+          cursor = start
+          break
+        }
+      }
       while (cursor < json.length) {
         const key = pending?.key ?? json.indexOf(marker, cursor)
         if (key < 0) {
