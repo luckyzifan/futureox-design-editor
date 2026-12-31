@@ -19,6 +19,7 @@ export type DocumentPreparationReply = {
 } & ({ document: DesignDocument; validatedJson: string } |
   { error: string; errorName: string; sourceFailure: boolean })
 type Job = {
+  sourceAccepted?: () => void
   request: DocumentPreparationRequest; sourceUnits: number; signal: AbortSignal; cleanup(): void
   resolve(value: { document: DesignDocument; validatedJson: string }): void; reject(error: Error): void
 }
@@ -42,7 +43,7 @@ class DocumentPreparationQueue {
   private sourcePort?: MessagePort
   private stopRows?: () => void
   private timer?: ReturnType<typeof setTimeout>
-  prepare(source: string, identity: DocumentPreparationIdentity, signal: AbortSignal) {
+  prepare(source: string, identity: DocumentPreparationIdentity, signal: AbortSignal, sourceAccepted?: () => void) {
     if (signal.aborted) return Promise.reject(cancelled())
     const runtime = documentPreparationRuntime()
     if (!runtime) return Promise.reject(new Error('文档准备缺少已验证的内核资源身份'))
@@ -60,7 +61,10 @@ class DocumentPreparationQueue {
       return Promise.reject(new Error('文档准备队列已满；请稍后重试'))
     return new Promise<{ document: DesignDocument; validatedJson: string }>((resolve, reject) => {
       const job: Job = { request: { protocol: 1, id: crypto.randomUUID(), identity: { ...identity }, source, memoryBytes: capacity.memoryBytes, runtime },
-        sourceUnits: source.length, signal, resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) }
+        sourceUnits: source.length, sourceAccepted, signal, resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) }
+      // The abort listener retains this executor's outer scope until finish.
+      // Only the queued request should own the sender's copy.
+      source = ''
       const abort = () => {
         if (this.active === job) this.finish(job, cancelled())
         else {
@@ -109,9 +113,15 @@ class DocumentPreparationQueue {
         if (!reply.document || typeof reply.document.id !== 'string' || typeof reply.validatedJson !== 'string') {
           this.finish(job, new Error('文档准备响应无效')); return
         }
-        if (!split) { this.finish(job, undefined, reply); return }
         worker.onmessage = null
         try {
+          // No source error can follow a verified success header. Release
+          // the host's native decode retry text before granting any credits.
+          // This callback stays on the host, outside both wire envelopes.
+          const { sourceAccepted } = job
+          sourceAccepted?.()
+          if (this.active !== job) return
+          if (!split) { this.finish(job, undefined, reply); return }
           this.stopRows = receivePrepared(event.data.stream, reply, () => {
             if (!sameDocumentPreparationRuntime(documentPreparationRuntime(), job.request.runtime))
               this.finish(job, new Error('文档准备内核资源身份不匹配'))
@@ -169,6 +179,7 @@ class DocumentPreparationQueue {
 const queue = new DocumentPreparationQueue()
 /** Returns only controlled worker output. The private main-realm ownership mint
  * lives in prepared-document.ts and accepts no caller-supplied prepared object. */
-export function requestDocumentPreparation(source: string, identity: DocumentPreparationIdentity, signal: AbortSignal) {
-  return queue.prepare(source, identity, signal)
+export function requestDocumentPreparation(source: string, identity: DocumentPreparationIdentity, signal: AbortSignal,
+  sourceAccepted?: () => void) {
+  return queue.prepare(source, identity, signal, sourceAccepted)
 }

@@ -1759,15 +1759,14 @@ export class DesktopSession {
   private openFile(read: () => Promise<DesktopResult<DesktopFile>>, hasSelection = false) {
     return this.runOpening('open', async begin => {
       if (hasSelection) begin()
-      let meta: Omit<DesktopFile, 'documentJson'>, progress: OpeningProgress | undefined, decodingGeneration = 0, parsePromise: Promise<PreparedDocument>
-      {
-        const result = await read()
-        if (this.disposed || result.status === 'cancelled') return false
-        if (result.status !== 'ok') return this.failed(result)
-        progress = begin(); this.assertFile(result); decodingGeneration = this.generation
-        const { documentJson, ...rest } = result; meta = rest; parsePromise = this.parse(documentJson)
-      }
-      const { handle, displayName, sourceKey, readonly, externalLock } = meta
+      let result: DesktopResult<DesktopFile> | undefined = await read()
+      if (this.disposed || result.status === 'cancelled') return false
+      if (result.status !== 'ok') return this.failed(result)
+      const progress = begin(); this.assertFile(result)
+      const decodingGeneration = this.generation
+      const { handle, displayName, sourceKey, readonly, externalLock } = result
+      const parsePromise = this.parse(result.documentJson)
+      result = undefined // Drop the host envelope before suspending for the prepared rows.
       let document = await parsePromise
       if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
       const approved = await this.leave('open')
@@ -2160,7 +2159,8 @@ export class DesktopSession {
   }
 
   private async parse(input: unknown, returning?: WorkspaceDocument) {
-    const json = nativeDesignJson(input)
+    let json = nativeDesignJson(input)
+    input = undefined
     if (json.length >= LARGE_DOCUMENT_RECLAIM_BYTES) {
       // Keep only the requested tab's known revision until Editor.load checks exact content.
       const keep = returning && returning.id === this.tabRequest?.id && this.workspaceHeads.get(returning.id) === returning.revision
@@ -2194,7 +2194,7 @@ export class DesktopSession {
         try {
           return await documentStageAsync(DocumentStage.prepare, () =>
             documentStageAsync(DocumentStage.rawJsonPrepare, () => prepareDocumentJsonInWorker(json,
-              { documentId: document.id, version, generation, session: session ?? null }, controller.signal, current), json.length), json.length)
+              { documentId: document.id, version, generation, session: session ?? null }, controller.signal, current, () => { json = '' }), json.length), json.length)
         } catch (error) {
           // Only this controlled worker's attempt-local source failure permits
           // the installed codec's original error transport. Never admit its graph.

@@ -40,10 +40,12 @@ export function prepareDocumentJson(source: string, syntaxFailureAttempt?: objec
  * Recheck the exact source request's owner after the await and before minting;
  * cancellation/staleness never activates main-thread fonts or editing history. */
 export async function prepareDocumentJsonInWorker(source: string, identity: DocumentPreparationIdentity,
-  signal: AbortSignal, isCurrent: () => boolean): Promise<PreparedDocument> {
+  signal: AbortSignal, isCurrent: () => boolean, sourceAccepted?: () => void): Promise<PreparedDocument> {
   if (signal.aborted || !isCurrent()) throw new DOMException('文档准备已过期', 'AbortError')
   const runtime = documentPreparationRuntime()
-  const result = await requestDocumentPreparation(source, identity, signal)
+  const pending = requestDocumentPreparation(source, identity, signal, sourceAccepted)
+  source = '' // The suspended async frame must not retain the input through row transfer.
+  const result = await pending
   if (signal.aborted || !isCurrent() || !sameDocumentPreparationRuntime(runtime, documentPreparationRuntime()))
     throw new DOMException('文档准备已过期', 'AbortError')
   // Mutable main document-font/geometry epochs are deliberately not reused as

@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { documentCapacity, pinDocumentCapacity } from './document-capacity'
 import { requestDocumentPreparation, consumeDocumentPreparationSourceFailure, type DocumentPreparationRequest } from './document-preparation-worker-client'
 import { prepareDocumentJsonInWorker, takePreparedDocument, preparedDocumentEncoding } from './prepared-document'
-import { blank } from './model'
+import { blank, node } from './model'
 import * as picking from './kernel/picking'
 import { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime } from './document-preparation-identity'
 
@@ -200,4 +200,72 @@ test('a changed immutable main resource identity after reply but before mint rej
   vi.mocked(picking.pickingPreparationResources).mockReturnValueOnce({ wasmSha256: 'b'.repeat(64), fontSha256: 'd'.repeat(64), bundled: true })
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(picking.activateDocumentFonts).not.toHaveBeenCalled()
+})
+
+describe('#8067 original FD source lifetime during worker handoff', () => {
+  test.each(['complete', 'corrupt', 'abort'] as const)('release before the first row credit (%s)', async mode => {
+    const doc = blank('source 🖼')
+    const shape = node('rectangle')
+    doc.pages[0].children.push(shape.id)
+    doc.nodes[shape.id] = shape
+    const canonical = JSON.stringify(doc)
+    const input = ' \n' + canonical
+    const accepted = vi.fn(), c = controller()
+    const result = prepareDocumentJsonInWorker(input, identity, c.signal, () => true, accepted)
+    const worker = ControlledWorker.instances[0]
+    expect(worker.request.source).toBe(input)
+    expect(worker.request).not.toHaveProperty('sourceAccepted')
+    expect(accepted).not.toHaveBeenCalled()
+    const { port1, port2 } = new MessageChannel()
+    const credit = vi.spyOn(port1, 'postMessage')
+    const { protocol, id, runtime } = worker.request
+    try {
+      const header = { protocol, id, identity, runtime, document: { ...doc, nodes: {} }, validatedJson: canonical }
+      worker.onmessage!({ data: { kind: 'prepared-rows', header, stream: { nodeCount: 1, rasterCount: 0, port: port1 } } })
+      expect(accepted).toHaveBeenCalledExactlyOnceWith()
+      expect(accepted).toHaveBeenCalledBefore(credit)
+      expect(credit).toHaveBeenCalledExactlyOnceWith(0)
+      expect(picking.activateDocumentFonts).not.toHaveBeenCalled()
+      if (mode === 'abort') c.abort()
+      else port2.postMessage({ offset: mode === 'complete' ? 0 : 1, block: doc.nodes })
+      if (mode === 'complete') {
+        const prepared = await result
+        expect(prepared.snapshot()).toEqual(doc)
+        expect(takePreparedDocument(prepared)).toEqual(doc)
+      } else {
+        const error = await result.catch(error => error)
+        expect(error).toBeInstanceOf(Error)
+        expect(consumeDocumentPreparationSourceFailure(error)).toBe(false)
+        expect(picking.activateDocumentFonts).not.toHaveBeenCalled()
+      }
+      expect(accepted).toHaveBeenCalledOnce()
+      expect(worker.terminated).toBe(true)
+    } finally { c.abort(); await result.catch(() => {}); port1.close(); port2.close() }
+  })
+
+  test.each(['syntax', 'runtime', 'identity', 'cancel'] as const)('never release on %s failure', async mode => {
+    const accepted = vi.fn(), c = controller()
+    const result = prepareDocumentJsonInWorker('{}', identity, c.signal, () => true, accepted)
+    const worker = ControlledWorker.instances[0]
+    if (mode === 'cancel') c.abort()
+    else if (mode === 'syntax') worker.result({ error: 'bad JSON', errorName: 'SyntaxError', sourceFailure: true })
+    else if (mode === 'identity') worker.result({ id: 'other', document: blank() })
+    else worker.result({ document: blank(), runtime: undefined })
+    const error = await result.catch(error => error)
+    expect(error).toBeInstanceOf(Error)
+    expect(consumeDocumentPreparationSourceFailure(error)).toBe(mode === 'syntax')
+    expect(accepted).not.toHaveBeenCalled()
+  })
+
+  test('a release that cancels the job cannot finish or interfere with the next request', async () => {
+    const c = controller(), source = JSON.stringify(blank('current')), accepted = vi.fn(() => c.abort())
+    const first = prepareDocumentJsonInWorker(source, identity, c.signal, () => true, accepted).catch(error => error)
+    const next = prepareDocumentJsonInWorker(source, identity, controller().signal, () => true)
+    ControlledWorker.instances[0].result()
+    ControlledWorker.instances[1].result()
+    const prepared = await next
+    expect(await first).toMatchObject({ name: 'AbortError' })
+    expect(accepted).toHaveBeenCalledOnce()
+    expect(prepared.snapshot().name).toBe('current')
+  })
 })
