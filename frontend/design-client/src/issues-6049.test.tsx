@@ -412,3 +412,51 @@ test('#6673 inspector can author distinct touch down and up events', async () =>
     expect(host.querySelector('input[aria-label^="Delay"]')).toBeNull()
   }
 })
+
+test('canvas spring fields preserve manual timing and can resume physical timing (#6673)', async () => {
+  const { doc, button, b } = prototypeDoc()
+  const editor = editorFor(doc)
+  const { host, cycle } = mountPopover(doc, editor, button.id, b.id)
+  const action = () => editor.state.doc.prototype!.interactions[button.id][0].actions[0]
+  const input = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  await cycle()
+  await chooseAppSelect('Easing', 'custom-spring')
+  expect(input('Initial velocity')?.value).toBe('0')
+  await commitNumber(input('Initial velocity'), '-3.5')
+  expect(action()).toMatchObject({ durationMs: 300, springParams: { mass: 1, stiffness: 170, damping: 18, initialVelocity: -3.5 } })
+  const auto = host.querySelector<HTMLButtonElement>('[data-testid="prototype-spring-auto"]')!
+  expect(auto.textContent).toContain('931')
+  await act(async () => auto.click())
+  expect(action().durationMs).toBeUndefined()
+  expect(input('Duration (ms)').value).toBe('931')
+  await commitNumber(input('mass'), '2')
+  expect(action().springParams?.initialVelocity).toBe(-3.5)
+  expect(input('Duration (ms)').value).not.toBe('931')
+  await commitNumber(input('Duration (ms)'), '500')
+  expect(action().durationMs).toBe(500)
+})
+
+test('inspector edits an implicit spring preset without losing its tuning or replacing a bound duration (#6673)', async () => {
+  const { doc, button, b } = prototypeDoc()
+  doc.designSystem!.variables.time = { name: 'Time', kind: 'timing', collection: 'theme', values: { Light: 240, Dark: 340 } }
+  doc.prototype!.interactions[button.id][0].actions = [{
+    kind: 'navigate', target: b.id, transitionStyle: 'dissolve', easingCurve: 'bouncy-spring', transitionDurationVar: 'time',
+  }]
+  const editor = editorFor(doc)
+  editor.select([button.id])
+  const { host, cycle } = mount(() => <PendingEditContext.Provider value={editor}>
+    <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />
+  </PendingEditContext.Provider>)
+  const action = () => editor.state.doc.prototype!.interactions[button.id][0].actions[0]
+  await cycle()
+  expect(host.querySelector('[data-testid="prototype-spring-auto"]')).toBeNull()
+  const velocity = host.querySelector<HTMLInputElement>('[data-testid="prototype-spring-initialVelocity"]')!
+  expect(velocity?.value).toBe('0')
+  await commitNumber(velocity, '3.25')
+  expect(action()).toMatchObject({
+    transitionDurationVar: 'time', springPreset: 'custom', springParams: { mass: 1, stiffness: 600, damping: 15, initialVelocity: 3.25 },
+  })
+  await act(async () => { editor.undo() })
+  expect(action().springParams).toBeUndefined()
+  expect(action().transitionDurationVar).toBe('time')
+})

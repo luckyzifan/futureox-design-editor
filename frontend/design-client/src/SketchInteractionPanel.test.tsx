@@ -270,3 +270,28 @@ test('#6673 Sketch inspector can author touch events without a pointer delay', a
     expect(document.querySelector('[aria-label="延迟（毫秒）"]')).toBeNull()
   }
 })
+
+test('Sketch edits signed spring velocity and restores automatic duration without losing physics (#6673)', async () => {
+  const action = () => editor.state.doc.prototype!.interactions[rectangle.id][0].actions[0]
+  await render()
+  await setSelect('链接到', frame.id)
+  await render()
+  await setSelect('动画类型', 'dissolve')
+  await render()
+  await setNumber('时长（毫秒）', '450')
+  await render()
+  await setSelect('缓动', 'spring')
+  await render()
+  expect(document.querySelector<HTMLInputElement>('[aria-label="初速度"]')?.value).toBe('0')
+  await setNumber('初速度', '-3.5')
+  await render()
+  expect(action()).toMatchObject({ durationMs: 450, springParams: { mass: 1, stiffness: 170, damping: 18, initialVelocity: -3.5 } })
+  await setNumber('初速度', '1000001')
+  expect(action().springParams?.initialVelocity).toBe(-3.5)
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="prototype-spring-auto"]')!.click())
+  await render()
+  expect(action().durationMs).toBeUndefined()
+  expect(document.querySelector<HTMLInputElement>('[aria-label="时长（毫秒）"]')?.placeholder).toBe('931')
+  await setNumber('阻尼', '25')
+  expect(action().springParams).toEqual({ mass: 1, stiffness: 170, damping: 25, initialVelocity: -3.5 })
+})

@@ -1,6 +1,7 @@
 import { allParents } from './geometry'
 import type { DesignDocument, DesignNode, Effect } from './model'
 import type { PrototypeAction, PrototypeEasing, PrototypeState, PrototypeTransitionStyle } from './prototype'
+import { automaticSpringDuration } from './prototype-spring-physics'
 import { interfacePreference } from './interface-preference'
 
 /** In-between prototype frames keep opacity and transform from the kernel
@@ -126,10 +127,10 @@ export function reducedMotionRequested() {
   return typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
-/** Omitted smart-animate and slide durations use the same 300ms ease-out as a new interaction. Explicit 0 and "none" stay instant. */
+/** Only omitted durations use spring settling or the standard 300ms default. */
 export function resolvePrototypeMotion(action: PrototypeAction, duration: number | undefined, easing: PrototypeEasing | undefined) {
   const instant = action.transitionStyle === 'none'
-  const resolvedDuration = duration === undefined ? (instant ? 0 : 300) : duration
+  const resolvedDuration = duration ?? (instant ? 0 : automaticSpringDuration(action, easing) ?? 300)
   const resolvedEasing = easing === undefined && resolvedDuration > 0 && !instant ? 'ease-out' as const : easing
   return { durationMs: resolvedDuration, easing: resolvedEasing }
 }

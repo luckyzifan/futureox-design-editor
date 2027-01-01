@@ -15,6 +15,8 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, protectedPageIds } from './protected-node'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
+import { PrototypeSpringEditor } from './PrototypeSpringEditor'
+import { springDurationPreview } from './prototype-spring-physics'
 import { isPointerDelayTrigger, prototypeRecordedKey } from './prototype-triggers'
 import {
   clearPrototypeExtendedKeyAt,
@@ -738,7 +740,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     </SketchSelect></label>
     <label hidden={floating && durationDisabled}>{floating ? (english ? 'Duration' : '持续时间') : durationLabel}<DraftInput key={nodeIds.join(',')} editor={editor}
       type="number" aria-label={durationLabel} min={0} max={10000 / durationUnit} step={50 / durationUnit}
-      disabled={durationDisabled} placeholder={String(300 / durationUnit)}
+      disabled={durationDisabled || actions.some(action => !!action?.transitionDurationVar)}
+      placeholder={String((actions.length === 1 && actions[0] ? springDurationPreview(actions[0]) ?? 300 : 300) / durationUnit)}
       value={commonDuration === mixed || commonDuration === undefined ? '' : String(commonDuration / durationUnit)}
       validate={raw => validTiming(raw, 10000 / durationUnit)}
       onCommit={raw => {
@@ -775,30 +778,12 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       {commonEasing === mixed && <option value={mixed} disabled>{english ? 'Mixed' : '混合'}</option>}
       {easings.map(item => <option key={item.value || 'default'} value={item.value}>{english ? item.en : item.zh}</option>)}
     </SketchSelect></label>
-    {springActions.length > 0 &&
-      <div className="sketch-spring-editor" data-testid="sketch-spring-editor">
-        {(['mass', 'stiffness', 'damping'] as const).map(field => {
-          const defaults = { mass: 1, stiffness: 170, damping: 18 }
-          const params = springActions[0].springParams ?? defaults
-          const bounds = field === 'mass' ? { min: 0.01, max: 100, step: 0.1 }
-            : field === 'stiffness' ? { min: 1, max: 10000, step: 10 } : { min: 0.1, max: 1000, step: 1 }
-          const label = field === 'mass' ? (english ? 'Mass' : '质量')
-            : field === 'stiffness' ? (english ? 'Stiffness' : '刚度') : (english ? 'Damping' : '阻尼')
-          return <label key={field}>{label}<DraftInput key={`${nodeIds.join(',')}-${field}`} editor={editor} type="number" aria-label={label}
-            disabled={layerLocked} min={bounds.min} max={bounds.max} step={bounds.step} value={String(params[field])}
-            validate={raw => { const value = Number(raw); return raw.trim() !== '' && Number.isFinite(value) && value >= bounds.min && value <= bounds.max }}
-            onCommit={raw => {
-              const value = Number(raw)
-              if (!Number.isFinite(value) || value < bounds.min || value > bounds.max) return
-              update('修改交互动画', (_draft, event) => {
-                const current = navigationAction(event)
-                if (!current) return
-                current.springPreset = 'custom'
-                current.springParams = { ...(current.springParams ?? defaults), [field]: value }
-              })
-            }} /></label>
-        })}
-      </div>}
+    {springActions.length > 0 && springActions.length === actions.length &&
+      <PrototypeSpringEditor key={nodeIds.join(',')} editor={editor} actions={springActions} sketch english={english} disabled={layerLocked}
+        update={apply => update('修改交互动画', (_draft, event) => {
+          const current = navigationAction(event)
+          if (current) apply(current)
+        })} />}
     </>}
     <header className="sketch-interaction-header">
       <h3 className={!allVisibility && !visibilityDisabled ? 'sketch-section-add' : undefined}

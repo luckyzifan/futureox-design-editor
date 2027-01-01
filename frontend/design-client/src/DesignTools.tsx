@@ -8,6 +8,8 @@ import { MenuSelect } from './MenuSelect'
 import { booleanOperationLabel } from './property-interface-messages'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
+import { PrototypeSpringEditor } from './PrototypeSpringEditor'
+import { springDurationPreview } from './prototype-spring-physics'
 import { isPointerDelayTrigger, normalizePrototypeKey, prototypeRecordedKey, setTriggerAndDelay, type PrototypeTrigger } from './prototype-triggers'
 import {
   clearPrototypeExtendedKeyAt,
@@ -1439,7 +1441,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               type="number"
                               min={0}
                               max={10000}
-                              placeholder="300"
+                              placeholder={String(springDurationPreview(a) ?? 300)}
                               value={a.durationMs === undefined ? '' : String(a.durationMs)}
                               disabled={selectedHasLocked || a.transitionStyle === 'none' || !!a.transitionDurationVar}
                               normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
@@ -1493,42 +1495,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               }
                             />
                           </label>
-                          {a.easingCurve && (a.easingCurve === 'spring' || a.easingCurve.endsWith('-spring')) && (
-                            <div className="prototype-spring-editor" data-testid="prototype-spring-editor">
-                              {(['mass', 'stiffness', 'damping'] as const).map((field) => {
-                                const sp = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
-                                const bounds = field === 'mass' ? { min: 0.01, max: 100 } : field === 'stiffness' ? { min: 1, max: 10000 } : { min: 0.1, max: 1000 }
-                                return (
-                                  <label key={field}>
-                                    <span>{field}</span>
-                                    <DraftInput
-                                      editor={editor}
-                                      forwardHistoryKeys
-                                      revertOnInvalid
-                                      inputMode="decimal"
-                                      disabled={selectedHasLocked}
-                                      data-testid={`prototype-spring-${field}`}
-                                      aria-label={field}
-                                      value={String(sp[field])}
-                                      normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
-                                      validate={raw => {
-                                        if (raw === '') return false
-                                        const num = Number(raw)
-                                        return Number.isFinite(num) && num >= bounds.min && num <= bounds.max
-                                      }}
-                                      onCommit={raw => {
-                                        const num = Number(raw)
-                                        interaction(i, (e) => {
-                                          e.actions[j].springPreset = 'custom'
-                                          e.actions[j].springParams = { ...sp, [field]: num }
-                                        })
-                                      }}
-                                    />
-                                  </label>
-                                )
-                              })}
-                            </div>
-                          )}
+                          <PrototypeSpringEditor editor={editor} actions={[a]} english={locale === 'en'} disabled={selectedHasLocked}
+                            update={apply => interaction(i, event => apply(event.actions[j]))} />
                           {a.easingCurve && !!parseBezierEasing(a.easingCurve) && (
                             <div className="prototype-bezier-editor" data-testid="prototype-bezier-editor">
                               {(['x1', 'y1', 'x2', 'y2'] as const).map((coord, ci) => {

@@ -10,6 +10,7 @@ import { resolveSketchAutoLinks, isSketchAutoLink } from './sketch-auto-link'
 import { cloneValue } from './draft'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { kernelLayout } from './kernel/picking'
+import { authoredSpring, defaultSpringForEasing, springParamsForEasing } from './prototype-spring-physics'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { activeVariableCollection, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
@@ -40,12 +41,7 @@ export { normalizeSafePrototypeUrl, isSafePrototypeUrl } from './safe-url'
 export type SpringPreset = 'gentle' | 'quick' | 'bouncy' | 'slow' | 'custom'
 export type SpringParams = { mass: number; stiffness: number; damping: number; initialVelocity?: number }
 export type PrototypeScrollAlign = 'start' | 'center' | 'end'
-export const SPRING_PRESETS: Record<Exclude<SpringPreset, 'custom'>, SpringParams> = {
-  gentle: { mass: 1, stiffness: 100, damping: 15 },
-  quick: { mass: 1, stiffness: 300, damping: 20 },
-  bouncy: { mass: 1, stiffness: 600, damping: 15 },
-  slow: { mass: 1, stiffness: 80, damping: 20 },
-}
+export { SPRING_PRESETS } from './prototype-spring-physics'
 export type PrototypeEasing =
   | 'linear'
   | 'ease-in'
@@ -609,23 +605,6 @@ export type PrototypeState = {
  * reaches the kernel's plan sampler (which takes raw progress). The cubic
  * anchors mirror the animation module's canonical eases; "spring" is the
  * same underdamped solver family with the default animation spring. */
-function springParamsForEasing(kind: PrototypeEasing, override?: SpringParams): SpringParams | undefined {
-  let fallback: SpringParams
-  switch (kind) {
-    case 'spring': fallback = { mass: 1, stiffness: 170, damping: 18 }; break
-    case 'gentle-spring': fallback = SPRING_PRESETS.gentle; break
-    case 'quick-spring': fallback = SPRING_PRESETS.quick; break
-    case 'bouncy-spring': fallback = SPRING_PRESETS.bouncy; break
-    case 'slow-spring': fallback = SPRING_PRESETS.slow; break
-    case 'custom-spring': fallback = { mass: 1, stiffness: 170, damping: 18 }; break
-    default: return undefined
-  }
-  return override && Number.isFinite(override.mass) && override.mass > 0 &&
-    Number.isFinite(override.stiffness) && override.stiffness > 0 &&
-    Number.isFinite(override.damping) && override.damping > 0 &&
-    (override.initialVelocity === undefined || (Number.isFinite(override.initialVelocity) && Math.abs(override.initialVelocity) <= 1e6))
-    ? override : fallback
-}
 export function prototypeEase(
   kind: PrototypeEasing | undefined,
   t: number,
@@ -2014,7 +1993,7 @@ export function prototypeEvent(
         const motion = resolvePrototypeMotion(a, typeof authoredDuration === 'number' ? authoredDuration : undefined, authoredEasing)
         next.transitionMs = motion.durationMs
         next.transitionEasing = motion.easing
-        next.transitionSpringParams = a.springParams ?? (a.springPreset && a.springPreset !== 'custom' ? SPRING_PRESETS[a.springPreset] : undefined)
+        next.transitionSpringParams = authoredSpring(a)
       }
       const isLayerVisible = (nodeId: string): boolean => {
         const node = doc.nodes[nodeId]
@@ -2353,7 +2332,10 @@ export function prototypeEvent(
             }
             if (target) {
               const departingFromBack = next.current
-              if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
+              // A spring authored on Back has its own settling time. A plain Back
+              // continues to reverse the incoming transition, including its timing.
+              const ownSpring = defaultSpringForEasing(next.transitionEasing)
+              if (previous && !ownSpring && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs = previous.duration
               if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
               // Back is a return, not a fresh screen: keep the prior scroll.
               // An explicit Smart Animate back link must not be replaced by the
@@ -2362,7 +2344,7 @@ export function prototypeEvent(
                 (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? REVERSE_TRANSITION_STYLE[previous.style] : undefined)
               next.forwardHistory = [...(next.forwardHistory ?? []), departingFromBack].slice(-256)
               navigate(target, backStyle, true, true)
-              if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
+              if (previous && !ownSpring && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
                 next.transitionSpringParams = previous.springParams
               next.overlays = []
               next.overlayPositions = []

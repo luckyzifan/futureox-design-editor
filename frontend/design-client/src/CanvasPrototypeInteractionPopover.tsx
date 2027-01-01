@@ -7,6 +7,8 @@ import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { validatePrototype } from './automation/interactions'
 import { hasLogic } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, type DesignDocument } from './model'
+import { PrototypeSpringEditor } from './PrototypeSpringEditor'
+import { springDurationPreview } from './prototype-spring-physics'
 import { isPointerDelayTrigger, normalizePrototypeKey, setTriggerAndDelay } from './prototype-triggers'
 import {
   clearPrototypeExtendedKeyAt,
@@ -541,13 +543,13 @@ export function CanvasPrototypeInteractionPopover({
     if (result.status === 'committed') bumpRevision(value => value + 1)
     return result
   }
-  const durationValueRef = useRef(action.durationMs ?? 300)
-  const [durationDraft, setDurationDraft] = useState(() => String(action.durationMs ?? 300))
+  const durationValue = action.durationMs ?? springDurationPreview(action) ?? 300
+  const durationValueRef = useRef(durationValue)
+  const [durationDraft, setDurationDraft] = useState(() => String(durationValue))
   useEffect(() => {
-    const next = action.durationMs ?? 300
-    durationValueRef.current = next
-    setDurationDraft(String(next))
-  }, [action.durationMs, sourceId, eventIdx, actionIdx])
+    durationValueRef.current = durationValue
+    setDurationDraft(String(durationValue))
+  }, [durationValue, sourceId, eventIdx, actionIdx])
   const commitDuration = (raw: string) => {
     const trimmed = raw.trim()
     const value = trimmed === '' ? NaN : Number(trimmed)
@@ -571,14 +573,6 @@ export function CanvasPrototypeInteractionPopover({
       const next = { x: targetAction.scrollOffset?.x ?? 0, y: targetAction.scrollOffset?.y ?? 0, [axis]: value }
       if (next.x === 0 && next.y === 0) delete targetAction.scrollOffset
       else targetAction.scrollOffset = next
-    })
-  }
-  const updateSpringParam = (field: 'mass' | 'stiffness' | 'damping', value: number) => {
-    const sp = action.springParams ?? (action.springPreset && action.springPreset !== 'custom'
-      ? SPRING_PRESETS[action.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
-    updateInteraction(en ? 'Change spring physics' : '修改弹簧物理参数', (_, targetAction) => {
-      targetAction.springPreset = 'custom'
-      targetAction.springParams = { ...sp, [field]: value }
     })
   }
   useLayoutEffect(() => {
@@ -1239,7 +1233,7 @@ export function CanvasPrototypeInteractionPopover({
           <input
             type="number"
             aria-label={en ? 'Duration (ms)' : '时长 (ms)'}
-            disabled={sourceLocked}
+            disabled={sourceLocked || !!action.transitionDurationVar}
             min={0}
             max={10000}
             step={50}
@@ -1255,20 +1249,8 @@ export function CanvasPrototypeInteractionPopover({
             }}
           />
         </label>
-        {currentEasing && (currentEasing === 'spring' || currentEasing.endsWith('-spring')) && (() => {
-          const sp = action.springParams ?? (action.springPreset && action.springPreset !== 'custom'
-            ? SPRING_PRESETS[action.springPreset] : { mass: 1, stiffness: 170, damping: 18 })
-          return <div className="prototype-spring-editor" data-testid="prototype-spring-editor">
-            {(['mass', 'stiffness', 'damping'] as const).map(field => {
-              const bounds = field === 'mass' ? { min: 0.01, max: 100 } : field === 'stiffness' ? { min: 1, max: 10000 } : { min: 0.1, max: 1000 }
-              return <label key={field}>
-                <span>{field}</span>
-                <DraftNumberInput label={field} disabled={sourceLocked} value={sp[field]} min={bounds.min} max={bounds.max}
-                  onCommit={value => updateSpringParam(field, value)} />
-              </label>
-            })}
-          </div>
-        })()}
+        <PrototypeSpringEditor editor={editor} actions={[action]} english={en} disabled={sourceLocked}
+          update={apply => updateInteraction(en ? 'Change spring physics' : '修改弹簧物理参数', (_, target) => apply(target))} />
         {parseBezierEasing(currentEasing) && (() => {
           const pts = parseBezierEasing(currentEasing) ?? [0.25, 0.1, 0.25, 1]
           return <div className="prototype-bezier-editor" data-testid="prototype-bezier-editor">

@@ -1,6 +1,52 @@
 /** Pure analytical damped harmonic oscillator physics for prototype spring
  * transitions, mirroring `design-studio/crates/design-kernel/src/spring_physics.rs`. */
-import type { SpringParams } from './prototype'
+import type { PrototypeAction, PrototypeEasing, SpringParams, SpringPreset } from './prototype'
+
+export const SPRING_PRESETS: Record<Exclude<SpringPreset, 'custom'>, SpringParams> = {
+  gentle: { mass: 1, stiffness: 100, damping: 15 },
+  quick: { mass: 1, stiffness: 300, damping: 20 },
+  bouncy: { mass: 1, stiffness: 600, damping: 15 },
+  slow: { mass: 1, stiffness: 80, damping: 20 },
+}
+
+export function defaultSpringForEasing(kind: PrototypeEasing | undefined): SpringParams | undefined {
+  switch (kind) {
+    case 'spring':
+    case 'custom-spring': return { mass: 1, stiffness: 170, damping: 18 }
+    case 'gentle-spring': return SPRING_PRESETS.gentle
+    case 'quick-spring': return SPRING_PRESETS.quick
+    case 'bouncy-spring': return SPRING_PRESETS.bouncy
+    case 'slow-spring': return SPRING_PRESETS.slow
+    default: return undefined
+  }
+}
+
+export function authoredSpring(action: PrototypeAction) {
+  return action.springParams ?? (action.springPreset && action.springPreset !== 'custom' ? SPRING_PRESETS[action.springPreset] : undefined)
+}
+
+export function springParamsForEasing(kind: PrototypeEasing, override?: SpringParams): SpringParams | undefined {
+  const fallback = defaultSpringForEasing(kind)
+  if (!fallback) return undefined
+  return override && Number.isFinite(override.mass) && override.mass > 0 &&
+    Number.isFinite(override.stiffness) && override.stiffness > 0 &&
+    Number.isFinite(override.damping) && override.damping > 0 &&
+    (override.initialVelocity === undefined || (Number.isFinite(override.initialVelocity) && Math.abs(override.initialVelocity) <= 1e6))
+    ? override : fallback
+}
+
+export function automaticSpringDuration(action: PrototypeAction, easing: PrototypeEasing | undefined) {
+  if (action.transitionStyle === 'none') return undefined
+  const fallback = defaultSpringForEasing(easing)
+  if (!fallback) return undefined
+  return springSettlingDurationMs(authoredSpring(action) ?? fallback) ?? undefined
+}
+
+/** Variable values are resolved in the player's live scope, never inferred from the static field. */
+export function springDurationPreview(action: PrototypeAction) {
+  if (action.transitionDurationVar || action.transitionEasingVar) return undefined
+  return automaticSpringDuration(action, action.easingCurve)
+}
 
 /** Minimum settling duration in milliseconds (~1 frame at 60 Hz). */
 export const MIN_SETTLING_DURATION_MS = 16

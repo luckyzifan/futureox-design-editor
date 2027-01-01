@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { blank, node } from './model'
 import { emptySystem } from './design-system'
 import { binfmt_decode, binfmt_encode } from './generated/design-kernel/design_kernel'
-import { prototypeEase, prototypeEvent, initialPrototype } from './prototype'
+import { prototypeEase, prototypeEvent, initialPrototype, type PrototypeAction } from './prototype'
 
 test('prototype easing maps time through the kernel curve set', () => {
   expect(prototypeEase(undefined, 0.5)).toBe(0.5)
@@ -72,4 +72,56 @@ test('native documents preserve motion variables, and the player resolves their 
   expect(() => binfmt_encode(JSON.stringify({ ...d, schemaVersion: 35 }))).toThrow()
   d.designSystem.variables.curve.values.Value = 'cubic-bezier(2, 0, 1, 1)'
   expect(() => binfmt_encode(JSON.stringify(d))).toThrow()
+})
+
+test('spring playback uses the saved velocity and settles automatically only for omitted durations (#6673)', () => {
+  const d = blank()
+  d.schemaVersion = 44
+  const a = node('frame', 0, 0, 100, 100), b = node('frame', 120, 0, 100, 100)
+  d.nodes = { [a.id]: a, [b.id]: b }
+  d.pages[0].children = [a.id, b.id]
+  d.designSystem = emptySystem()
+  d.designSystem.collections.motion = { name: 'Motion', modes: ['Day'], defaultMode: 'Day' }
+  d.designSystem.variables.time = { kind: 'timing', name: 'Time', collection: 'motion', values: { Day: 420 } }
+  d.designSystem.variables.ease = { kind: 'easing', name: 'Ease', collection: 'motion', values: { Day: 'slow-spring' } }
+  const play = (motion: Partial<PrototypeAction>) => {
+    d.prototype = { interactions: { [a.id]: [{ trigger: 'click', actions: [
+      { kind: 'navigate', target: b.id, transitionStyle: 'dissolve', ...motion },
+    ] }] } }
+    const decoded = JSON.parse(binfmt_decode(binfmt_encode(JSON.stringify(d)))) as typeof d
+    return prototypeEvent(decoded, initialPrototype(decoded), a.id, 'click')
+  }
+  const spring = { easingCurve: 'custom-spring', springParams: { mass: 1, stiffness: 100, damping: 10, initialVelocity: -4 } } as const
+  expect(play(spring)).toMatchObject({ current: b.id, transitionMs: 1594, transitionSpringParams: spring.springParams })
+  expect(play({ easingCurve: 'spring', springPreset: 'slow' }).transitionMs).toBe(1355)
+  expect(play({ transitionEasingVar: 'ease' }).transitionMs).toBe(1355)
+  expect(play({ ...spring, transitionDurationVar: 'time' }).transitionMs).toBe(420)
+  expect(play({ ...spring, durationMs: 450 }).transitionMs).toBe(450)
+  expect(play({ ...spring, durationMs: 0 }).transitionMs).toBe(0)
+  expect(play({ ...spring, transitionStyle: 'none' }).transitionMs).toBe(0)
+  expect(play({ easingCurve: 'linear' }).transitionMs).toBe(300)
+  expect(() => play({ ...spring, springParams: { ...spring.springParams, initialVelocity: -1000001 } })).toThrow()
+})
+
+test('a Back link may inherit the arrival spring or declare its own (#6673)', () => {
+  const d = blank()
+  const a = node('frame', 0, 0, 100, 100), b = node('frame', 120, 0, 100, 100)
+  d.nodes = { [a.id]: a, [b.id]: b }
+  d.pages[0].children = [a.id, b.id]
+  const params = { mass: 1, stiffness: 100, damping: 10, initialVelocity: -4 }
+  d.prototype = { interactions: {
+    [a.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'dissolve',
+      easingCurve: 'spring', durationMs: 450, springParams: params }] }],
+    [b.id]: [
+      { trigger: 'click', actions: [{ kind: 'back' }] },
+      { trigger: 'hover', actions: [{ kind: 'back', easingCurve: 'slow-spring' }] },
+    ],
+  } }
+  const arrived = prototypeEvent(d, initialPrototype(d), a.id, 'click')
+  expect(prototypeEvent(d, arrived, b.id, 'click')).toMatchObject({
+    current: a.id, transitionMs: 450, transitionEasing: 'spring', transitionSpringParams: params,
+  })
+  const own = prototypeEvent(d, arrived, b.id, 'hover')
+  expect(own).toMatchObject({ current: a.id, transitionMs: 1355, transitionEasing: 'slow-spring' })
+  expect(own.transitionSpringParams).toBeUndefined()
 })
