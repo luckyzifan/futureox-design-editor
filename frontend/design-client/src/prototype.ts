@@ -13,7 +13,7 @@ import { kernelLayout } from './kernel/picking'
 import { authoredSpring, defaultSpringForEasing, springParamsForEasing } from './prototype-spring-physics'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
-import { activeVariableCollection, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
+import { activeVariableCollection, effectiveNodeVariableModes, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
 import { applyScopedVariableMode, evaluate, prototypeScalarsEqual, resolveOpenLinkUrl, resolvesVariableCollection, selectConditionalBranch, tick, validateLogicActions, allActions, type ConditionalBranch, type Expr } from './prototype-logic'
 import { applyRuntimePageVariableModes } from './prototype-page-modes'
 import { isEffectivelyLocked } from './layer-lock'
@@ -1591,6 +1591,8 @@ export function unwindMaintainedInteractions(
       else delete state.collectionModeValues
       if (unwound.activeModes) state.activeModes = unwound.activeModes
       else delete state.activeModes
+      if (unwound.nodeVariableModes) state.nodeVariableModes = unwound.nodeVariableModes
+      else delete state.nodeVariableModes
       if (unwound.instanceStates) state.instanceStates = unwound.instanceStates
       else delete state.instanceStates
       if (unwound.layerVisibility) state.layerVisibility = unwound.layerVisibility
@@ -1844,6 +1846,7 @@ export function stepPrototypeFrameState(
     ...(base.modeValues ? { modeValues: structuredClone(base.modeValues) } : {}),
     ...(base.collectionModeValues ? { collectionModeValues: structuredClone(base.collectionModeValues) } : {}),
     ...(base.activeModes ? { activeModes: structuredClone(base.activeModes) } : {}),
+    ...(base.nodeVariableModes ? { nodeVariableModes: structuredClone(base.nodeVariableModes) } : {}),
     ...(base.instanceStates ? { instanceStates: structuredClone(base.instanceStates) } : {}),
     ...(base.layerVisibility ? { layerVisibility: structuredClone(base.layerVisibility) } : {}),
     ...(base.mediaRuntime ? { mediaRuntime: structuredClone(base.mediaRuntime) } : {}),
@@ -1885,6 +1888,38 @@ function resolvedPrototypeCollectionMode(
   const candidate = scopedModes[collectionId]
   if (candidate && col?.modes.includes(candidate)) return candidate
   return system.activeModes[collectionId] ?? col?.defaultMode
+}
+
+function clearModeBoundStates(doc: DesignDocument, state: PrototypeState, collection: string, scope?: string) {
+  if (!scope || !state.instanceStates) return clearVariantBoundInstanceStates(doc, state, undefined, collection)
+  // Nested binding lookup needs the complete pre-change owner snapshot.
+  // Commit only invalidations that inherit the mode from this scope.
+  const candidate = { ...state, instanceStates: { ...state.instanceStates } }
+  clearVariantBoundInstanceStates(doc, candidate, undefined, collection)
+  const keys = Object.keys(state.instanceStates).filter(key => candidate.instanceStates?.[key] === undefined)
+  if (!keys.length) return
+  const parents = parentMapOf(doc)
+  const rendered = new Map<string, string>()
+  for (const { id, instance, instanceOrigin } of Object.values(doc.nodes)) {
+    if (instance && instanceOrigin) rendered.set(`${instanceOrigin.owner}::${instanceOrigin.key}`, id)
+  }
+  for (const key of keys) {
+    let id: string | undefined = rendered.get(key) ?? key.split('::', 1)[0]
+    const seen = new Set<string>()
+    while (id && doc.nodes[id] && !seen.has(id)) {
+      if (id === scope) {
+        delete state.instanceStates[key]
+        break
+      }
+      const node = doc.nodes[id]
+      if (state.nodeVariableModes?.[id]?.[collection] || effectiveNodeVariableModes(node)?.[collection]) break
+      if (node.instance && !Object.hasOwn(node.instance.overrides.$root ?? {}, 'variableModes') &&
+          doc.nodes[node.instance.componentId]?.variableModes?.[collection]) break
+      seen.add(id)
+      id = parents.get(id)
+    }
+  }
+  if (!Object.keys(state.instanceStates).length) delete state.instanceStates
 }
 
 export function prototypeEvent(
@@ -2606,7 +2641,7 @@ export function prototypeEvent(
             if (!collection || !collection.modes.includes(mode)) throw new Error('原型变量模式不存在')
             if (a.targetNodeId && !doc.nodes[a.targetNodeId]) throw new Error('原型目标已删除')
             applyScopedVariableMode(next, collectionId, mode, a.targetNodeId)
-            clearVariantBoundInstanceStates(doc, next, undefined, collectionId)
+            clearModeBoundStates(doc, next, collectionId, a.targetNodeId)
             break
           }
           const system = doc.designSystem
@@ -2899,6 +2934,20 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
       }
     }
   }
+  // Variant axes and layout must resolve against the same scoped modes.
+  if (nodeModeEntries.length) {
+    if (nodes === doc.nodes) nodes = { ...doc.nodes }
+    for (const [nodeId, modes] of nodeModeEntries) {
+      const target = nodes[nodeId]
+      if (!target) continue
+      const variableModes = { ...effectiveNodeVariableModes(target), ...modes }
+      const spec = target.instance
+      if (spec && !target.instanceOrigin && Object.hasOwn(spec.overrides.$root ?? {}, 'variableModes')) {
+        const overrides = { ...spec.overrides, $root: { ...spec.overrides.$root, variableModes } }
+        nodes[nodeId] = { ...target, instance: { ...spec, overrides } }
+      } else nodes[nodeId] = { ...target, variableModes }
+    }
+  }
   if (hasVariantBindings && designSystem) {
     nodes = applyRuntimeVariantVariableBindings(
       { ...doc, pages, designSystem, nodes },
@@ -2935,13 +2984,6 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
         const fields = { ...instance.overrides[key], opacity, visible }
         nodes[owner] = { ...nodes[owner], instance: { ...instance, overrides: { ...instance.overrides, [key]: fields } } }
       }
-    }
-  }
-  if (nodeModeEntries.length) {
-    if (nodes === doc.nodes) nodes = { ...doc.nodes }
-    for (const [nodeId, modes] of nodeModeEntries) {
-      const target = nodes[nodeId]
-      if (target) nodes[nodeId] = { ...target, variableModes: { ...(target.variableModes ?? {}), ...modes } }
     }
   }
   return { ...doc, pages, ...(designSystem ? { designSystem } : {}), nodes }

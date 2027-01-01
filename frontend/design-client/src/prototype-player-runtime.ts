@@ -99,7 +99,20 @@ export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: Desig
   }) ?? state.values
   const valueModes = keep(state.valueModes, (id, mode) => Object.hasOwn(values, id) && validMode(id, mode, state.valueCollections?.[id]))
   const valueCollections = keep(state.valueCollections, (id, colId) => Object.hasOwn(values, id) && !!collectionFor(id, colId))
-  const activeModes = keep(state.activeModes, (id, mode) => !!system?.collections[id]?.modes.includes(mode))
+  const validCollectionMode = (id: string, mode: string) => !!system?.collections[id]?.modes.includes(mode)
+  const activeModes = keep(state.activeModes, validCollectionMode)
+  let nodeVariableModes = state.nodeVariableModes
+  if (nodeVariableModes) {
+    for (const [id, modes] of Object.entries(nodeVariableModes)) {
+      const surviving = Object.hasOwn(doc.nodes, id) ? keep(modes, validCollectionMode) : undefined
+      if (surviving === modes && Object.keys(modes).length) continue
+      if (nodeVariableModes === state.nodeVariableModes) nodeVariableModes = { ...nodeVariableModes }
+      if (surviving && Object.keys(surviving).length) nodeVariableModes[id] = surviving
+      else delete nodeVariableModes[id]
+      changed = true
+    }
+    if (!Object.keys(nodeVariableModes).length) nodeVariableModes = undefined
+  }
   let modeValues = state.modeValues
   if (modeValues) {
     const next: NonNullable<PrototypeState['modeValues']> = {}
@@ -133,7 +146,7 @@ export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: Desig
     }
     if (colModesChanged) { collectionModeValues = next; changed = true }
   }
-  return changed ? { ...state, values, valueModes, valueCollections, activeModes, modeValues, collectionModeValues } : state
+  return changed ? { ...state, values, valueModes, valueCollections, activeModes, nodeVariableModes, modeValues, collectionModeValues } : state
 }
 
 export function pruneDeletedOverlays(previousState: PrototypeState, doc: DesignDocument): PrototypeState {

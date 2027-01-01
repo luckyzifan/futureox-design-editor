@@ -17,7 +17,8 @@ import { PrototypeVideoLayer } from './PrototypeVideoLayer'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { SketchScrollControls } from './SketchScrollControls'
 import { SketchScrollViewportHandles } from './SketchScrollViewportHandles'
-import { initialPrototype, prototypeDocument, prototypeEvent } from './prototype'
+import { pruneDeletedPrototypeVariables } from './prototype-player-runtime'
+import { initialPrototype, prototypeDocument, prototypeEvent, stepPrototypeFrameState } from './prototype'
 import {
   formatPrototypeKeyDisplay,
   normalizePrototypeKey,
@@ -359,6 +360,147 @@ describe('#6673 Section I.1 & II.2 — Triggers, modifier combos, multi-directio
     expect(currentFrame()).toBe(frameA.id)
     await dragCard(0, -200)
     expect(currentFrame()).toBe(frameD.id)
+  })
+})
+
+describe('#6673 scoped mode switches', () => {
+  function fixture() {
+    const doc = blank('Scoped modes')
+    doc.schemaVersion = 44
+    const system = doc.designSystem = emptySystem()
+    system.collections.size = { name: 'Size', modes: ['Small', 'Large'], defaultMode: 'Small' }
+    system.activeModes.size = 'Small'
+    system.variables.w = { name: 'Width', kind: 'number', collection: 'size', values: { Small: 60, Large: 120 } }
+    const home = frame('Home', 0, 0, 420, 300)
+    const next = frame('Next', 500, 0, 420, 300)
+    const card = frame('Card', 10, 10, 180, 120)
+    const meter = rect('Meter', 0, 0, 60, 30)
+    const peer = rect('Peer', 220, 10, 60, 30)
+    const button = rect('Large', 20, 180, 80, 30)
+    const reset = rect('Small', 120, 180, 80, 30)
+    meter.bindings = { width: 'w' }
+    peer.bindings = { width: 'w' }
+    card.children = [meter.id]
+    home.children = [card.id, peer.id, button.id, reset.id]
+    doc.nodes = Object.fromEntries([home, next, card, meter, peer, button, reset].map(n => [n.id, n]))
+    doc.pages[0].children = [home.id, next.id]
+    const mode = (targetVariableModeId: string) => ({
+      kind: 'set-variable' as const, targetVariableSetId: 'size', targetVariableModeId, targetNodeId: card.id,
+    })
+    doc.prototype = {
+      startNode: home.id,
+      interactions: {
+        [button.id]: [{ trigger: 'click', actions: [mode('Large')] }],
+        [reset.id]: [{ trigger: 'click', actions: [mode('Small')] }],
+        [peer.id]: [{ trigger: 'while-hovering', actions: [mode('Large')], endActions: [mode('Small')] }],
+      },
+    }
+    assertWasmValid(doc)
+    return { doc, home, next, card, meter, peer, button, reset, system }
+  }
+
+  test('refreshes the layout immediately without changing a sibling or the authored frame', async () => {
+    const { doc, home, meter, peer, button, reset, card } = fixture()
+    const widths = () => [meter, peer].map(n => renderedDocs.at(-1)?.nodes[n.id]?.width)
+    const click = async (id: string) => {
+      await act(async () => { host.querySelector<HTMLButtonElement>(`[data-prototype-owner="${id}"]`)!.click() })
+    }
+    await act(async () => { root?.render(<PrototypePlayer document={doc} startNode={home.id} onClose={() => {}} />) })
+    expect(widths()).toEqual([60, 60])
+    await click(button.id)
+    expect(widths()).toEqual([120, 60])
+    await click(reset.id)
+    expect(widths()).toEqual([60, 60])
+    expect(card.variableModes).toBeUndefined()
+  })
+
+  test('keeps independent mode maps on frame steps and resets them on restart', () => {
+    const { doc, home, next, card, button } = fixture()
+    const changed = prototypeEvent(doc, initialPrototype(doc), button.id, 'click')
+    const away = stepPrototypeFrameState(doc, changed, initialPrototype(doc, next.id))
+    const back = stepPrototypeFrameState(doc, away, initialPrototype(doc, home.id))
+    expect(back.nodeVariableModes?.[card.id]?.size).toBe('Large')
+    expect(back.nodeVariableModes?.[card.id]).not.toBe(changed.nodeVariableModes?.[card.id])
+    expect(initialPrototype(doc).nodeVariableModes).toBeUndefined()
+  })
+
+  test('runs scoped end actions when frame steps interrupt a hover', () => {
+    const { doc, next, card, peer } = fixture()
+    const hover = prototypeEvent(doc, initialPrototype(doc), peer.id, 'while-hovering')
+    const away = stepPrototypeFrameState(doc, hover, initialPrototype(doc, next.id))
+    expect(hover.nodeVariableModes?.[card.id]?.size).toBe('Large')
+    expect(away.nodeVariableModes?.[card.id]?.size).toBe('Small')
+  })
+
+  test('prunes only stale scoped overrides on live edits without mutating the session', () => {
+    const { doc, home, card, button, system } = fixture()
+    const state = prototypeEvent(doc, initialPrototype(doc), button.id, 'click')
+    expect(pruneDeletedPrototypeVariables(state, doc)).toBe(state)
+    const stale: typeof state = { ...state, nodeVariableModes: {
+      [home.id]: { size: 'Small', deleted: 'Small' }, [card.id]: { size: 'Large' }, removed: { size: 'Small' },
+    } }
+    system.collections.size.modes = ['Small']
+    const cleaned = pruneDeletedPrototypeVariables(stale, doc)
+    expect(cleaned.nodeVariableModes).toEqual({ [home.id]: { size: 'Small' } })
+    expect(pruneDeletedPrototypeVariables(cleaned, doc)).toBe(cleaned)
+    expect(stale.nodeVariableModes?.[card.id]?.size).toBe('Large')
+  })
+
+  test('updates replacing instance root modes without mutating the stored override', () => {
+    const { doc, home, card, button, system } = fixture()
+    system.collections.lang = { name: 'Language', modes: ['EN'], defaultMode: 'EN' }
+    const template = frame('Control', 0, -200, 80, 30)
+    template.component = { variants: {}, properties: {} }
+    doc.nodes[template.id] = template
+    doc.pages[0].children.push(template.id)
+    const control = frame('Control', 0, 240, 80, 30)
+    const variableModes = { size: 'Small', lang: 'EN' }
+    control.instance = { componentId: template.id, overrides: { $root: { variableModes } }, propertyValues: {} }
+    doc.nodes[control.id] = control
+    home.children.push(control.id)
+    doc.prototype!.interactions[button.id][0].actions[0].targetNodeId = control.id
+    assertWasmValid(doc)
+    const state = prototypeEvent(doc, initialPrototype(doc), button.id, 'click')
+    const live = prototypeDocument(doc, state)
+    expect(live.nodes[control.id].instance?.overrides.$root.variableModes).toEqual({ size: 'Large', lang: 'EN' })
+    expect(doc.nodes[control.id].instance?.overrides.$root.variableModes).toEqual({ size: 'Small', lang: 'EN' })
+    expect(live.nodes[card.id].variableModes).toBeUndefined()
+  })
+
+  test('resolves bound variants in the new scope and preserves explicit states outside it', () => {
+    const { doc, home, card, button, reset, system } = fixture()
+    system.variables.tone = { name: 'Tone', kind: 'string', collection: 'size', values: { Small: 'Primary', Large: 'Danger' } }
+    const set = node('section', 0, -200, 240, 100)
+    set.componentSet = true
+    const primary = frame('Tone=Primary', 0, 0, 80, 30)
+    const danger = frame('Tone=Danger', 100, 0, 80, 30)
+    primary.component = { variants: { Tone: 'Primary' }, properties: {} }
+    danger.component = { variants: { Tone: 'Danger' }, properties: {} }
+    set.children = [primary.id, danger.id]
+    doc.pages[0].children.push(set.id)
+    for (const n of [set, primary, danger]) doc.nodes[n.id] = n
+    const addButton = (parent: typeof home, y: number) => {
+      const item = frame('Button', 0, y, 80, 30)
+      item.instance = { componentId: primary.id, overrides: {}, propertyValues: {} }
+      doc.nodes[item.id] = item
+      parent.children.push(item.id)
+      bindVariantAxisVariable(doc, item.id, 'Tone', 'tone')
+      return item.id
+    }
+    const local = addButton(card, 40)
+    const sibling = addButton(home, 230)
+    const pinned = addButton(card, 80)
+    doc.nodes[pinned].variableModes = { size: 'Small' }
+    assertWasmValid(doc)
+    const instanceStates = { [local]: primary.id, [sibling]: danger.id, [pinned]: danger.id }
+    const changed = prototypeEvent(doc, { ...initialPrototype(doc), instanceStates }, button.id, 'click')
+    const rendered = prototypeDocument(doc, changed)
+    expect(rendered.nodes[local].instance?.componentId).toBe(danger.id)
+    expect(changed.instanceStates).toEqual({ [sibling]: danger.id, [pinned]: danger.id })
+    expect(rendered.nodes[sibling].instance?.componentId).toBe(danger.id)
+    const back = prototypeEvent(doc, changed, reset.id, 'click')
+    expect(prototypeDocument(doc, back).nodes[local].instance?.componentId).toBe(primary.id)
+    expect(instanceStates[local]).toBe(primary.id)
   })
 })
 

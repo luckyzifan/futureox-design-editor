@@ -415,8 +415,8 @@ export function PrototypePlayer({
     dragClockReleasePendingRef.current = false
     dragClockActiveRef.current = false
   })
-  const valuesKey = useMemo(() => JSON.stringify([viewState.values, viewState.valueModes, viewState.valueCollections, viewState.modeValues, viewState.collectionModeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility]),
-    [viewState.values, viewState.valueModes, viewState.valueCollections, viewState.modeValues, viewState.collectionModeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility])
+  const valuesKey = useMemo(() => JSON.stringify([viewState.values, viewState.valueModes, viewState.valueCollections, viewState.modeValues, viewState.collectionModeValues, viewState.activeModes, viewState.nodeVariableModes, viewState.instanceStates, viewState.layerVisibility]),
+    [viewState.values, viewState.valueModes, viewState.valueCollections, viewState.modeValues, viewState.collectionModeValues, viewState.activeModes, viewState.nodeVariableModes, viewState.instanceStates, viewState.layerVisibility])
   const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, viewState)), [layoutSource, valuesKey])
   const beforeChangeDoc = useMemo(() => {
     if (!viewState.changeToTransition || !viewState.transitionMs) return undefined
