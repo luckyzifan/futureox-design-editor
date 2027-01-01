@@ -505,10 +505,9 @@ export function PrototypePlayer({
   nestedOffsetsRef.current = nestedOffsets
   const nestedHistoryRef = useRef<Record<string, Record<string, { x: number; y: number }>>>(initialHandoff?.nestedHistory ?? {})
   const previousNestedFrameRef = useRef(state.current)
-  // Nested overflow frames scroll in both preview flavours. Figma and Sketch
-  // share the same prototype document model; only chrome differs.
-  const nested = useMemo(() => nestedPrototypeView(sampled.document, viewState.current, nestedOffsets, true),
-    [sampled.document, viewState.current, nestedOffsets])
+  // Only Sketch applies its custom viewport bindings to nested scroll areas.
+  const nested = useMemo(() => nestedPrototypeView(sampled.document, viewState.current, nestedOffsets, true, false, undefined, sketch),
+    [sampled.document, viewState.current, nestedOffsets, sketch])
   const doc = nested.doc
   const current = viewState.current
   const n = doc.nodes[current]

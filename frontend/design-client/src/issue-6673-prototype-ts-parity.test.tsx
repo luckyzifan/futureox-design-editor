@@ -963,6 +963,44 @@ describe('#6673 Section I.4, II.1, II.3 & #7271 — Presentation UX, Shortcuts T
     }
   })
 
+  test.each([true, false])('an overlay applies nested Sketch viewport bindings only in Sketch mode (%s)', async sketch => {
+    interfacePreference.set({ locale: 'en', uiMode: sketch ? 'sketch' : 'figma' })
+    const doc = blank('Overlay list')
+    doc.schemaVersion = 44
+    const home = frame('Home', 0, 0, 320, 400)
+    const open = rect('Open list', 10, 10, 80, 30)
+    const sheet = frame('Sheet', 400, 0, 280, 360)
+    const list = frame('Rows', 10, 10, 240, 300)
+    const last = rect('Last row', 10, 250, 80, 40)
+    home.children = [open.id]
+    sheet.children = [list.id]
+    list.prototypeOverflow = 'vertical'
+    list.clip = true
+    list.children = [last.id]
+    for (const layer of [home, open, sheet, list, last]) doc.nodes[layer.id] = layer
+    doc.pages[0].children = [home.id, sheet.id]
+    doc.prototype = { startNode: home.id, interactions: {
+      [open.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: sheet.id }] }],
+      [last.id]: [{ trigger: 'click', actions: [{ kind: 'close-overlay' }] }],
+    } }
+    writeSketchViewport(doc, list.id, { name: 'Custom', width: 180, height: 100 })
+    assertWasmValid(doc)
+    await act(async () => {
+      root?.render(<PrototypePlayer sketch={sketch} document={doc} pageId={doc.pages[0].id} startNode={home.id} onClose={() => {}} />)
+    })
+    await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open list"]')?.click() })
+    const overlay = host.querySelector<HTMLElement>('.prototype-overlay')!
+    const clip = () => overlay.querySelector<HTMLElement>(`[data-prototype-owner="${last.id}"]`)!.style.clipPath
+    expect(clip() === 'inset(100%)').toBe(sketch)
+    const wheel = new window.WheelEvent('wheel', {
+      bubbles: true, cancelable: true, clientX: 50, clientY: 40, deltaY: 500,
+    })
+    await act(async () => { overlay.dispatchEvent(wheel) })
+    expect(wheel.defaultPrevented).toBe(sketch)
+    expect(clip()).toContain('polygon(')
+    expect(doc.nodes[last.id].transform[5]).toBe(250)
+  })
+
   test('Sketch nested scroll area supports custom viewport sizing, viewport clipping, numeric drag HUD, Forward history, and H hotspots shortcut', async () => {
     interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
     const doc = blank('Sketch Nested Scroll & Preview')
@@ -972,20 +1010,22 @@ describe('#6673 Section I.4, II.1, II.3 & #7271 — Presentation UX, Shortcuts T
     nestedFrame.prototypeOverflow = 'vertical'
     nestedFrame.clip = true
     const item = rect('FeedItem', 0, 0, 280, 400)
-    nestedFrame.children = [item.id]
+    const tail = rect('FeedTail', 20, 350, 50, 40)
+    nestedFrame.children = [item.id, tail.id]
     const goB = rect('GoB', 16, 8, 80, 24)
     screenA.children = [goB.id, nestedFrame.id]
     const screenB = frame('ScreenB', 380, 0, 320, 480)
     const goBack = rect('BackToA', 16, 8, 80, 24)
     screenB.children = [goBack.id]
     doc.nodes = {
-      [screenA.id]: screenA, [nestedFrame.id]: nestedFrame, [item.id]: item, [goB.id]: goB,
+      [screenA.id]: screenA, [nestedFrame.id]: nestedFrame, [item.id]: item, [tail.id]: tail, [goB.id]: goB,
       [screenB.id]: screenB, [goBack.id]: goBack,
     }
     doc.pages[0].children = [screenA.id, screenB.id]
     doc.prototype = {
       startNode: screenA.id,
       interactions: {
+        [tail.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: screenB.id, transitionStyle: 'none' }] }],
         [goB.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: screenB.id, transitionStyle: 'none' }] }],
         [goBack.id]: [{ trigger: 'click', actions: [{ kind: 'back', transitionStyle: 'none' }] }],
       },
@@ -1034,6 +1074,19 @@ describe('#6673 Section I.4, II.1, II.3 & #7271 — Presentation UX, Shortcuts T
     await act(async () => {
       root?.render(<PrototypePlayer sketch document={ed.state.doc} pageId={ed.state.page} startNode={screenA.id} onClose={() => {}} />)
     })
+    const feed = () => renderedDocs.at(-1)!.nodes
+    const tailButton = () => host.querySelector<HTMLButtonElement>('button[aria-label="FeedTail"]')!
+    expect(feed()[nestedFrame.id]).toMatchObject({ width: 240, height: 225, clip: true })
+    expect(tailButton().style.clipPath).toBe('inset(100%)')
+    const wheel = new window.WheelEvent('wheel', {
+      bubbles: true, cancelable: true, clientX: 60, clientY: 90, deltaY: 500,
+    })
+    await act(async () => { host.querySelector('[data-testid="prototype-scroll"]')!.dispatchEvent(wheel) })
+    expect(wheel.defaultPrevented).toBe(true)
+    expect(feed()[tail.id].transform[5]).toBe(175)
+    expect(tailButton().style.clipPath).toContain('polygon(')
+    expect(ed.state.doc.nodes[nestedFrame.id]).toMatchObject({ width: 280, height: 400 })
+    expect(ed.state.doc.nodes[tail.id].transform[5]).toBe(350)
     const forwardBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="prototype-forward"]')
     const player = () => host.querySelector<HTMLElement>('.prototype-player')
     expect(forwardBtn()?.disabled).toBe(true)

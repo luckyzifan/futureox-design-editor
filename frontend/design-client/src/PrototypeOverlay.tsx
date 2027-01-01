@@ -69,8 +69,8 @@ export function Overlay({
   scrollOffsetsRef.current = scrollOffsets
   const pointerDragRef = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
   const overlayViewport = useMemo(() => (sketch ? sketchViewport(doc, doc.nodes[id]) : undefined) ?? { width: box.width, height: box.height }, [doc, id, sketch, box.width, box.height])
-  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true, overlayViewport),
-    [doc, id, scrollOffsets, overlayViewport])
+  const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true, overlayViewport, sketch),
+    [doc, id, scrollOffsets, overlayViewport, sketch])
   const viewDoc = view.doc
   const viewEntries = useMemo(() => viewDoc === doc ? entries : scene(viewDoc, pageId), [doc, entries, pageId, viewDoc])
   const overlayEntryTable = useMemo(() => new Map(viewEntries.map(item => [item.id, item])), [viewEntries])

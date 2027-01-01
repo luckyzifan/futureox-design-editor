@@ -1,5 +1,6 @@
 import { apply, bounds, boxPoints, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
+import { sketchViewport } from './sketch-prototype-viewport'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { clamp } from './shared/format-helpers'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
@@ -109,6 +110,12 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   return { dx, dy, targetWidth, targetHeight }
 }
 
+function customViewport(doc: DesignDocument, layer: DesignNode) {
+  if (layer.kind !== 'frame' || !layer.prototypeOverflow || layer.prototypeOverflow === 'none') return
+  const size = sketchViewport(doc, layer)
+  if (size) return { width: size.width, height: size.height }
+}
+
 // Groups derive their bounds from their children. Exclude all fixedToViewport
 // descendants at every depth so pinned layers inside mixed groups never expand
 // the scroll range with phantom blank space.
@@ -116,12 +123,17 @@ function scrollingContentBounds(
   doc: DesignDocument,
   id: string,
   seen: Set<string>,
+  sketch: boolean,
 ): { x: number; y: number; width: number; height: number } | undefined {
   if (seen.has(id)) return undefined
   const layer = doc.nodes[id]
   if (!layer || !layer.visible || layer.fixedToViewport) return undefined
   if (layer.kind !== 'group' || layer.booleanOperation) {
-    const b = selectionParentBounds(doc, id)
+    // The parent scrolls past the clipped child, including through groups.
+    const size = sketch ? customViewport(doc, layer) : undefined
+    const b = size
+      ? bounds(boxPoints({ x: 0, y: 0, ...size }).map(point => apply(layer.transform, point)))
+      : selectionParentBounds(doc, id)
     return [b.x, b.y, b.width, b.height].every(Number.isFinite) ? b : undefined
   }
   seen.add(id)
@@ -131,7 +143,7 @@ function scrollingContentBounds(
   let maxY = -Infinity
   let found = false
   for (const childId of layer.children) {
-    const childBox = scrollingContentBounds(doc, childId, seen)
+    const childBox = scrollingContentBounds(doc, childId, seen, sketch)
     if (!childBox) continue
     for (const point of boxPoints(childBox)) {
       const mapped = apply(layer.transform, point)
@@ -259,6 +271,7 @@ export function nestedPrototypeView(
   enabled: boolean,
   includeRoot = false,
   viewport?: NestedPrototypeViewport,
+  sketch = false,
 ) {
   let nodes = doc.nodes
   const ranges = new Map<string, Range>()
@@ -273,9 +286,11 @@ export function nestedPrototypeView(
     visited.add(id)
     const frame = nodes[id]
     if (!frame?.visible) return
+    const custom = sketch && id !== root ? customViewport(doc, frame) : undefined
+    const resized = !!custom && (custom.width !== frame.width || custom.height !== frame.height)
     const mode = frame.prototypeOverflow
     if (frame.kind === 'frame' && mode && mode !== 'none') {
-      const override = includeRoot && id === root ? validViewport : undefined
+      const override = includeRoot && id === root ? validViewport : custom
       const frameWidth = Number.isFinite(frame.width) && frame.width > 0 ? frame.width : 0.01
       const frameHeight = Number.isFinite(frame.height) && frame.height > 0 ? frame.height : 0.01
       const viewWidth = Math.max(0.01, override?.width ?? frameWidth)
@@ -288,7 +303,7 @@ export function nestedPrototypeView(
       for (const child of frame.children) {
         const layer = doc.nodes[child]
         if (!layer) continue
-        const rect = scrollingContentBounds(doc, child, new Set<string>([id]))
+        const rect = scrollingContentBounds(doc, child, new Set<string>([id]), sketch)
         if (!rect) continue
         const inset = layer.sizing?.absolute ? undefined : padding
         if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (inset?.[1] ?? 0) - viewWidth)
@@ -399,10 +414,13 @@ export function nestedPrototypeView(
           ...(resizedHeight ? { height: nextHeight } : {}),
         }]
       })
-      const displaced = !!(shifted.size || offset.x || offset.y || stickyDeltas.length || nestedFixedDeltas.length)
+      const displaced = resized || !!(shifted.size || offset.x || offset.y || stickyDeltas.length || nestedFixedDeltas.length)
       if (!frame.clip || displaced) {
         if (nodes === doc.nodes) nodes = { ...nodes }
-        nodes[id] = displaced ? freezeProjectedLayout({ ...frame, clip: true }) : { ...frame, clip: true }
+        // The host clips the root. Nested viewports must clip the pixels
+        // in the projected document as well as the hit regions in ranges.
+        const clipped = { ...frame, ...custom, clip: true }
+        nodes[id] = displaced ? freezeProjectedLayout(clipped) : clipped
         for (const [child, node] of shifted) nodes[child] = node
         for (const ancId of freezeAncestors) {
           const anc = nodes[ancId]
@@ -434,11 +452,20 @@ export function nestedPrototypeView(
         }
       }
     }
-    frame.children.forEach(visit)
+    return visitChildren(frame) || resized
+  }
+  function visitChildren(frame: DesignNode): boolean {
+    let resized = false
+    for (const child of frame.children) if (visit(child)) resized = true
+    // Keep the kernel's solved sibling positions when the presentation
+    // viewport is smaller or larger than its slot in an auto layout.
+    if (resized && (frame.layout || frame.sizing?.width === 'hug' || frame.sizing?.height === 'hug'))
+      nodes[frame.id] = freezeProjectedLayout(nodes[frame.id])
+    return resized
   }
   if (enabled) {
     if (includeRoot) visit(root)
-    else doc.nodes[root]?.children.forEach(visit)
+    else if (doc.nodes[root]) visitChildren(doc.nodes[root])
   }
   return { doc: nodes === doc.nodes ? doc : { ...doc, nodes }, root, ranges }
 }
