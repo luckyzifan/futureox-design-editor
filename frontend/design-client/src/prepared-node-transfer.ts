@@ -1,3 +1,4 @@
+import { base64Blocks } from './prepared-base64-blocks'
 import { planStyleImages } from './prepared-style-images'
 import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImageBlocks, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
@@ -346,6 +347,10 @@ export function receivePrepared(
   const rowImages = rowImageReader(stream.inlineImages?.some(slot => !slot.style) ?? false)
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
+  // Pasting across documents can give the same image several raster keys.
+  // Without an archive or inline paints, index complete URIs (including MIME)
+  // from this transfer only. Keep the previous document's fast path intact.
+  const tableBlocks = !shared && rasterCount > 1 ? base64Blocks() : undefined
   const previous = rasterCount ? previousTable(lastRasters) : undefined
   let partial: { key: string; length: number; at: number; uri: string; read?: ReturnType<typeof rasterReader> } | undefined
   const close = () => {
@@ -464,6 +469,13 @@ export function receivePrepared(
             const table = previous?.deref()
             const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
             if (typeof candidate === 'string' && candidate.length === length && candidate.startsWith(piece)) uri = candidate
+            else {
+              const compare = tableBlocks?.(length, '', 'inline')
+              if (compare) {
+                compare(piece, false)
+                read = (part, start) => compare(part, start + part.length === length)
+              }
+            }
           }
         }
         if (next < length) {
@@ -479,9 +491,10 @@ export function receivePrepared(
       if (images) {
         // Single-block images arrive as independent strings on every reopen.
         // Keep validation and accounting on the incoming bytes. Only an exact
-        // match from the preceding immutable table or current archive may
+        // match from the preceding immutable table or this transfer may
         // supply the storage.
         const table = chunked ? undefined : previous?.deref()
+        const single = chunked ? undefined : tableBlocks
         let blockBytes = 0
         for (const key of keys) {
           const incoming = block[key]
@@ -491,7 +504,7 @@ export function receivePrepared(
           if (remainingRasterBytes < 0 || (!chunked && (blockBytes > targetBytes || !isEmbeddedRasterUri(incoming)))) throw invalid()
           const local = !chunked && shared ? rasterReader(shared, incoming.length, incoming)?.(incoming, 0) : undefined
           const candidate = table && Object.hasOwn(table, key) ? table[key] : undefined
-          const uri = local ?? (candidate === incoming ? candidate : incoming)
+          const uri = local ?? (candidate === incoming ? candidate : single?.(incoming.length, '', 'inline')?.(incoming, true) ?? incoming)
           if (wire) {
             const next = wire.parts[offset + 1]
             if (!wire.parts[offset].endsWith('"' + key + '":"') || typeof next !== 'string' || next[0] !== '"' ||

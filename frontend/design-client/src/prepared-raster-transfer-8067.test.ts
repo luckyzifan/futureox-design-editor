@@ -379,13 +379,13 @@ test.each(reopenModes.flatMap(mode => [180 * 1024, 3 * limit].map(size => ({ mod
   },
 )
 
-test('#8067 a changed raster does not retain the entire old image through a matching prefix', async () => {
+function heapSampler() {
   const gc = (globalThis as { gc?: () => void }).gc ?? (() => {
     setFlagsFromString('--expose_gc')
     try { return runInNewContext('gc') as () => void }
     finally { setFlagsFromString('--no-expose_gc') }
   })()
-  const retained = async () => {
+  return async () => {
     // End the WeakRef keep-alive job and allow the last port message to drain.
     for (let i = 0; i < 2; i++) {
       await new Promise(resolve => setTimeout(resolve, 0))
@@ -393,6 +393,51 @@ test('#8067 a changed raster does not retain the entire old image through a matc
     }
     return process.memoryUsage().heapUsed
   }
+}
+
+test.each([18, 72])('#8067 distinct raster keys share exact URIs within one FD (%i keys)', async count => {
+  const size = 18 * 1024 * 1024 / count
+  // Two same-length images differ only in the last credit. A third entry
+  // has the first image's payload but a different MIME type.
+  const image = (i: number) => uri(size - 4) + (i % 2 ? 'Aw==' : 'Ag==')
+  const gif = () => image(0).replace('image/png', 'image/gif')
+  async function open() {
+    const source = rows(count + 1)
+    const assets: Record<string, string> = {}
+    for (let i = 0; i <= count; i++) {
+      assets[key(i)] = i === count ? gif() : image(i)
+      source.nodes['row-' + i].fills = [{ ...paint('#ffffff', 'image'), image: key(i) }]
+    }
+    source.designSystem = { ...emptySystem(), rasterAssets: assets }
+    const { header, stream } = send(source)
+    try {
+      expect(stream.wire.parts).toHaveLength(count + 2)
+      expect(stream.inlineImages).toBeUndefined()
+      expect(stream.sketchImages).toBeUndefined()
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header.prepared, ok, fail))
+      expect(header.prepared.validatedJson === JSON.stringify(source)).toBe(true)
+      return header.prepared.document as DesignDocument
+    } finally { stream.port.close() }
+  }
+
+  const retained = heapSampler()
+  const baseline = await retained()
+  const doc = await open()
+  const initial = await retained()
+  for (let i = 0; i <= count; i++) {
+    expect(doc.nodes['row-' + i].fills[0].image).toBe(key(i))
+    expect(doc.designSystem!.rasterAssets![key(i)] === (i === count ? gif() : image(i))).toBe(true)
+  }
+  // Reading every string may flatten ropes. Keep the document alive across both samples.
+  const inspected = await retained()
+  expect(Object.keys(doc.designSystem!.rasterAssets!)).toHaveLength(count + 1)
+  const budget = 3 * size + 4 * 1024 * 1024
+  expect.soft(initial - baseline).toBeLessThan(budget)
+  expect(inspected - baseline).toBeLessThan(budget)
+})
+
+test('#8067 a changed raster does not retain the entire old image through a matching prefix', async () => {
+  const retained = heapSampler()
   const size = 60 * limit
   const value = (letter: string) => uri(limit) + letter + 'A'.repeat(size - limit - 1)
   async function open(letter: string) {
