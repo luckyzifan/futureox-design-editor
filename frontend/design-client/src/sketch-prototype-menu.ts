@@ -5,7 +5,7 @@ import { interfacePreference } from './interface-preference'
 import type { DesignDocument } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeTransitionStyle } from './prototype'
 import { outerPrototypeFrame } from './prototype-flows'
-import { normalizePrototypeKey } from './prototype-triggers'
+import { normalizePrototypeKey, setTriggerAndDelay } from './prototype-triggers'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
@@ -30,9 +30,7 @@ export function isSketchPrototypeEdit(command: string): command is SketchPrototy
 }
 
 export function setSketchTrigger(event: Interaction, trigger: Interaction['trigger']) {
-  event.trigger = trigger
-  if (trigger === 'after-delay') event.delayMs ??= 500
-  else delete event.delayMs
+  setTriggerAndDelay(event, trigger, 500)
   if (trigger === 'key') event.key = normalizePrototypeKey(event.key) ?? 'Enter'
   else delete event.key
   if (trigger !== 'while-hovering' && trigger !== 'while-pressing') delete event.endActions

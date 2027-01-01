@@ -232,6 +232,8 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "拖动": "On drag",
   "鼠标按下": "Mouse down",
   "鼠标松开": "Mouse up",
+  "触摸按下": "Touch down",
+  "触摸抬起": "Touch up",
   "鼠标移入": "Mouse enter",
   "鼠标移出": "Mouse leave",
   "悬停期间": "While hovering",

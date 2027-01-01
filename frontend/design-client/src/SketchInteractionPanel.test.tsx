@@ -235,3 +235,38 @@ test('floating inspector labels reuse the native prototype menu terms', async ()
   expect(await labels('触发方式')).not.toContain('悬停时')
   expect(await labels('触发方式')).not.toContain('按下时')
 })
+
+test('#6673 pointer delays survive an enter/leave switch without leaking to other triggers', async () => {
+  await render()
+  await setSelect('链接到', frame.id)
+  await render()
+  await setSelect('触发方式', 'hover')
+  await render()
+  const event = () => editor.state.doc.prototype?.interactions[rectangle.id][0]
+  const delay = () => document.querySelector<HTMLInputElement>('[aria-label="延迟（毫秒）"]')
+  expect(delay()?.value).toBe('0')
+  await setNumber('延迟（毫秒）', '250')
+  expect(event()).toMatchObject({ trigger: 'hover', delayMs: 250 })
+  await setSelect('触发方式', 'leave')
+  await render()
+  expect(delay()?.value).toBe('250')
+  await setNumber('延迟（毫秒）', '120')
+  expect(event()).toMatchObject({ trigger: 'leave', delayMs: 120 })
+  await setSelect('触发方式', 'click')
+  await render()
+  expect(delay()).toBeNull()
+  expect(event()?.delayMs).toBeUndefined()
+  await setSelect('触发方式', 'after-delay')
+  expect(event()?.delayMs).toBe(500)
+})
+
+test('#6673 Sketch inspector can author touch events without a pointer delay', async () => {
+  await render()
+  await setSelect('链接到', frame.id)
+  for (const trigger of ['touch-down', 'touch-up']) {
+    await render()
+    await setSelect('触发方式', trigger)
+    expect(editor.state.doc.prototype?.interactions[rectangle.id][0].trigger).toBe(trigger)
+    expect(document.querySelector('[aria-label="延迟（毫秒）"]')).toBeNull()
+  }
+})

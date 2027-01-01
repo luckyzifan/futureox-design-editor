@@ -15,7 +15,7 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { createProtectedNodeScope, isProtectedPage, protectedNodeReason, protectedPageIds } from './protected-node'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
-import { prototypeRecordedKey } from './prototype-triggers'
+import { isPointerDelayTrigger, prototypeRecordedKey } from './prototype-triggers'
 import {
   clearPrototypeExtendedKeyAt,
   formatPrototypeKeyDisplay,
@@ -49,6 +49,8 @@ const triggers: readonly { value: Interaction['trigger']; zh: string; en: string
   { value: 'drag', zh: '拖动时', en: 'On drag' },
   { value: 'mouse-down', ...sketchPrototypeLabels('sketch-trigger-press') },
   { value: 'mouse-up', zh: '鼠标松开', en: 'Mouse up' },
+  { value: 'touch-down', zh: '触摸按下', en: 'Touch down' },
+  { value: 'touch-up', zh: '触摸抬起', en: 'Touch up' },
   { value: 'hover', ...sketchPrototypeLabels('sketch-trigger-hover') },
   { value: 'leave', zh: '离开时', en: 'On leave' },
   { value: 'while-hovering', zh: '悬停期间', en: 'While hovering' },
@@ -435,7 +437,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       // A layer may combine several triggers (for example Hover opens an
       // overlay while Click navigates). Pick the next unused trigger.
       const usedTriggers = new Set(editable.map(item => item.trigger))
-      const triggerOrder: Interaction['trigger'][] = ['click', 'hover', 'mouse-down', 'while-hovering', 'while-pressing', 'after-delay', 'key', 'drag', 'mouse-up', 'leave']
+      const triggerOrder: Interaction['trigger'][] = ['click', 'hover', 'mouse-down', 'while-hovering', 'while-pressing', 'after-delay', 'key', 'drag', 'mouse-up', 'leave', 'touch-down', 'touch-up']
       const trigger = triggerOrder.find(candidate => !usedTriggers.has(candidate)) ?? 'click'
       const draftParents = editor.parentMap(draft)
       let containingFrame: string | undefined = id
@@ -711,7 +713,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value="back">{english ? 'Go back' : '返回'}</option>
       <option value="close-overlay">{english ? 'Close overlay' : '关闭浮层'}</option>
     </SketchSelect></label>}
-    {trigger === 'after-delay' && <label>{delayLabel}<DraftInput key={nodeIds.join(',')} editor={editor}
+    {(trigger === 'after-delay' || isPointerDelayTrigger(trigger)) && <label>{delayLabel}<DraftInput key={nodeIds.join(',')} editor={editor}
       type="number" aria-label={delayLabel} min={0} max={600000} step={100}
       disabled={layerLocked || !allHaveAction} value={String(delayValue)}
       normalize={raw => raw === '' ? '0' : raw} validate={raw => validTiming(raw, 600000)}

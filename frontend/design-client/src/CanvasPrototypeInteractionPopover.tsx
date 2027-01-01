@@ -7,7 +7,7 @@ import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { validatePrototype } from './automation/interactions'
 import { hasLogic } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, type DesignDocument } from './model'
-import { normalizePrototypeKey } from './prototype-triggers'
+import { isPointerDelayTrigger, normalizePrototypeKey, setTriggerAndDelay } from './prototype-triggers'
 import {
   clearPrototypeExtendedKeyAt,
   formatPrototypeKeyDisplay,
@@ -708,14 +708,12 @@ export function CanvasPrototypeInteractionPopover({
           options={triggerOptions}
           onChange={nextTrigger => {
             updateInteraction(en ? 'Change prototype trigger' : '修改原型触发方式', (ev, _act, draft) => {
-              ev.trigger = nextTrigger
+              setTriggerAndDelay(ev, nextTrigger, 300)
               if (nextTrigger === 'key') ev.key = ev.key || 'Enter'
               else {
                 delete ev.key
                 clearPrototypeExtendedKeyAt(draft, sourceId, eventIdx)
               }
-              if (nextTrigger === 'after-delay') ev.delayMs = ev.delayMs ?? 300
-              else delete ev.delayMs
               if (nextTrigger === 'on-media-hit') ev.mediaHitTimeMs = ev.mediaHitTimeMs ?? 0
               else delete ev.mediaHitTimeMs
               if (nextTrigger !== 'while-hovering' && nextTrigger !== 'while-pressing') {
@@ -725,9 +723,9 @@ export function CanvasPrototypeInteractionPopover({
           }}
         />
       </label>
-      {interaction.trigger === 'after-delay' && <label>
+      {(interaction.trigger === 'after-delay' || isPointerDelayTrigger(interaction.trigger)) && <label>
         <span>{en ? 'Delay (ms)' : '延迟 (ms)'}</span>
-        <DraftNumberInput label={en ? 'Delay (ms)' : '延迟 (ms)'} disabled={sourceLocked} value={interaction.delayMs ?? 300} min={0} max={1000000} integer
+        <DraftNumberInput label={en ? 'Delay (ms)' : '延迟 (ms)'} disabled={sourceLocked} value={interaction.delayMs ?? (interaction.trigger === 'after-delay' ? 300 : 0)} min={0} max={1000000} integer
           onCommit={next => updateInteraction(en ? 'Change delay trigger' : '修改延迟触发', ev => { ev.delayMs = next })} />
       </label>}
       {interaction.trigger === 'key' && (() => {

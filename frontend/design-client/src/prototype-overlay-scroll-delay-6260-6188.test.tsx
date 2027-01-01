@@ -455,3 +455,200 @@ test.each(['screen', 'overlay'] as const)('#6673 aligns the target and its click
   expect(parseFloat(hotspot?.style.top ?? '') - scroll.scrollTop).toBeCloseTo(174, 1)
   expect(hotspot?.style.clipPath).not.toBe('inset(100%)')
 })
+
+describe('#6673 pointer delays', () => {
+  function fixture() {
+    vi.useFakeTimers()
+    const doc = blank('Pointer delay')
+    doc.schemaVersion = 44
+    const home = frame('Home', 0, 0, 400, 300)
+    const hotspot = rect('Timed link', 10, 10, 90, 40)
+    const marker = rect('Marker', 120, 10, 20, 20)
+    marker.visible = false
+    const other = frame('Other', 450, 0, 250, 150)
+    const end = frame('End', 800, 0, 400, 300)
+    home.children = [hotspot.id, marker.id]
+    for (const item of [home, hotspot, marker, other, end]) doc.nodes[item.id] = item
+    doc.pages[0].children = [home.id, other.id, end.id]
+    const navigate = { kind: 'navigate', target: end.id, transitionStyle: 'none' } as const
+    const show = { kind: 'set-visibility', target: marker.id, value: true } as const
+    const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
+    doc.prototype = { startNode: home.id, interactions }
+    return { doc, home, hotspot, marker, other, end, navigate, show, interactions }
+  }
+  function button(id: string) {
+    const link = host.querySelector<HTMLButtonElement>(`button[data-prototype-owner="${id}"]`)
+    if (!link) throw new Error('Missing hotspot')
+    return link
+  }
+  const pointer = (id: string, type: 'pointerover' | 'pointerout' | 'pointercancel') => act(async () => {
+    button(id).dispatchEvent(new MouseEvent(type, { bubbles: true }))
+  })
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const screen = () => host.querySelector('.prototype-player')?.getAttribute('data-presented-frame')
+
+  test.each(['hover', 'leave'] as const)('%s waits for a continuous interval and re-arms after cancellation', async trigger => {
+    const { doc, home, hotspot, end, navigate, interactions } = fixture()
+    interactions[hotspot.id] = [{ trigger, delayMs: 200, actions: [navigate] }]
+    await mount(doc, home.id)
+    const enter = () => pointer(hotspot.id, 'pointerover')
+    const leave = () => pointer(hotspot.id, 'pointerout')
+    if (trigger === 'leave') await enter()
+    const [start, cancel] = trigger === 'hover' ? [enter, leave] : [leave, enter]
+    await start()
+    await advance(100)
+    expect(screen()).toBe(home.id)
+    await cancel()
+    await advance(250)
+    expect(screen()).toBe(home.id)
+    await start()
+    await advance(199)
+    expect(screen()).toBe(home.id)
+    await advance(1)
+    expect(screen()).toBe(end.id)
+  })
+
+  test('zero and positive delays on the same event run independently in authored order', async () => {
+    const { doc, home, hotspot, end, marker, navigate, show, interactions } = fixture()
+    interactions[hotspot.id] = [
+      { trigger: 'hover', delayMs: 0, actions: [show] },
+      { trigger: 'hover', delayMs: 100, actions: [{ ...show, value: false }] },
+      { trigger: 'hover', delayMs: 200, actions: [navigate] },
+    ]
+    await mount(doc, home.id)
+    await pointer(hotspot.id, 'pointerover')
+    expect(screen()).toBe(home.id)
+    expect(renderedDocs.at(-1)?.nodes[marker.id]?.visible).toBe(true)
+    await advance(100)
+    expect(renderedDocs.at(-1)?.nodes[marker.id]?.visible).toBe(false)
+    expect(screen()).toBe(home.id)
+    await advance(100)
+    expect(screen()).toBe(end.id)
+  })
+
+  test('same-deadline branches see live variables and earlier writes in the same transaction', async () => {
+    const { doc, home, hotspot, end, navigate, interactions } = fixture()
+    doc.designSystem = emptySystem()
+    doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light'], defaultMode: 'Light' }
+    doc.designSystem.activeModes.theme = 'Light'
+    doc.designSystem.variables.count = { name: 'Count', kind: 'number', collection: 'theme', values: { Light: 0 } }
+    interactions[hotspot.id] = [
+      { trigger: 'click', actions: [{ kind: 'set-variable', target: 'count', value: 1 }] },
+      { trigger: 'hover', delayMs: 150, condition: { variable: 'count', equals: 1 },
+        actions: [{ kind: 'set-variable', target: 'count', value: 2 }] },
+      { trigger: 'hover', delayMs: 150, condition: { variable: 'count', equals: 2 }, actions: [navigate] },
+    ]
+    await mount(doc, home.id)
+    await pointer(hotspot.id, 'pointerover')
+    await advance(75)
+    await act(async () => { button(hotspot.id).click() })
+    expect(screen()).toBe(home.id)
+    await advance(75)
+    expect(screen()).toBe(end.id)
+  })
+
+  test('while-hovering still starts and unwinds immediately alongside a delayed leave', async () => {
+    const { doc, home, hotspot, end, marker, navigate, show, interactions } = fixture()
+    interactions[hotspot.id] = [
+      { trigger: 'while-hovering', actions: [show], endActions: [{ ...show, value: false }] },
+      { trigger: 'leave', delayMs: 180, actions: [navigate] },
+    ]
+    await mount(doc, home.id)
+    await pointer(hotspot.id, 'pointerover')
+    expect(renderedDocs.at(-1)?.nodes[marker.id]?.visible).toBe(true)
+    await pointer(hotspot.id, 'pointerout')
+    expect(screen()).toBe(home.id)
+    expect(renderedDocs.at(-1)?.nodes[marker.id]?.visible).toBe(false)
+    await advance(180)
+    expect(screen()).toBe(end.id)
+  })
+
+  test.each(['navigation', 'restart', 'pointercancel', 'modal', 'document'])('%s invalidates pending screen actions', async kind => {
+    const { doc, home, hotspot, other, navigate, interactions } = fixture()
+    interactions[hotspot.id] = [
+      { trigger: 'hover', delayMs: 150, actions: [navigate] },
+      { trigger: 'click', actions: [{ ...navigate, target: other.id, kind: kind === 'modal' ? 'overlay' : 'navigate' }] },
+    ]
+    await mount(doc, home.id)
+    await pointer(hotspot.id, 'pointerover')
+    expect(screen()).toBe(home.id)
+    if (kind === 'restart') await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyR', key: 'r', bubbles: true }))
+    })
+    else if (kind === 'pointercancel') await pointer(hotspot.id, 'pointercancel')
+    else if (kind === 'document') await mount(structuredClone(doc), home.id)
+    else await act(async () => { button(hotspot.id).click() })
+    await advance(200)
+    if (kind === 'modal') expect(host.querySelectorAll('.prototype-overlay')).toHaveLength(1)
+    expect(screen()).toBe(kind === 'navigation' ? other.id : home.id)
+  })
+
+  test.each([true, false])('overlay owns its delayed interaction until dismissal (dismiss=%s)', async dismiss => {
+    const { doc, home, hotspot, other, end, navigate, interactions } = fixture()
+    const link = rect('Inside', 10, 10, 80, 40)
+    doc.nodes[link.id] = link
+    other.children = [link.id]
+    interactions[hotspot.id] = [{ trigger: 'click', actions: [{ kind: 'overlay', target: other.id, transitionStyle: 'none' }] }]
+    interactions[link.id] = [
+      { trigger: 'hover', delayMs: 150, actions: [navigate] },
+      { trigger: 'click', actions: [{ kind: 'close-overlay' }] },
+    ]
+    await mount(doc, home.id)
+    await act(async () => { button(hotspot.id).click() })
+    await pointer(link.id, 'pointerover')
+    expect(screen()).toBe(home.id)
+    if (dismiss) await act(async () => { button(link.id).click() })
+    await advance(200)
+    expect(screen()).toBe(dismiss ? home.id : end.id)
+  })
+
+  test.each(['normal', 'outside', 'cancel'])('touch down and up are separate from mouse events (%s)', async kind => {
+    const { doc, home, hotspot, other, end, marker, navigate, show, interactions } = fixture()
+    const wrong = { ...navigate, target: other.id }
+    interactions[hotspot.id] = [
+      { trigger: 'touch-down', actions: [show] },
+      { trigger: 'touch-up', actions: [navigate] },
+      { trigger: 'mouse-down', actions: [wrong] },
+      { trigger: 'mouse-up', actions: [wrong] },
+      { trigger: 'hover', actions: [wrong] },
+      { trigger: 'leave', actions: [wrong] },
+    ]
+    await mount(doc, home.id)
+    const send = (name: string, outside = false) => act(async () => {
+      const input = new MouseEvent(name, { bubbles: true })
+      Object.defineProperty(input, 'pointerType', { value: 'touch' })
+      const target = outside ? document.body : button(hotspot.id)
+      target.dispatchEvent(input)
+    })
+    await send('pointerover')
+    expect(screen()).toBe(home.id)
+    await send('pointerdown')
+    expect(screen()).toBe(home.id)
+    expect(renderedDocs.at(-1)?.nodes[marker.id]?.visible).toBe(true)
+    await send(kind === 'cancel' ? 'pointercancel' : 'pointerup', kind === 'outside')
+    if (kind === 'cancel') await send('pointerout')
+    expect(screen()).toBe(kind === 'cancel' ? home.id : end.id)
+  })
+
+  test('mouse and touch-only handlers never fire for one another, and legacy links still accept a tap', async () => {
+    const { doc, home, hotspot, other, end, navigate, interactions } = fixture()
+    interactions[hotspot.id] = [
+      { trigger: 'touch-down', actions: [navigate] },
+      { trigger: 'touch-up', actions: [navigate] },
+      { trigger: 'mouse-up', actions: [{ ...navigate, target: other.id }] },
+    ]
+    interactions[other.id] = [{ trigger: 'mouse-down', actions: [navigate] }]
+    await mount(doc, home.id)
+    const press = (id: string, type: string, pointerType: string) => act(async () => {
+      const event = new MouseEvent(type, { bubbles: true })
+      Object.defineProperty(event, 'pointerType', { value: pointerType })
+      button(id).dispatchEvent(event)
+    })
+    await press(hotspot.id, 'pointerdown', 'mouse')
+    expect(screen()).toBe(home.id)
+    await press(hotspot.id, 'pointerup', 'mouse')
+    expect(screen()).toBe(other.id)
+    await press(other.id, 'pointerdown', 'touch')
+    expect(screen()).toBe(end.id)
+  })
+})

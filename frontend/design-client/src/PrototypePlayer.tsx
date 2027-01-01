@@ -34,6 +34,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react'
+import { usePrototypePointerDelays } from './prototype-pointer-delays'
 import { useSketchPaging } from './prototype-sketch-paging'
 import { nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
 import { effectiveSketchOverlay, formatSketchBackdropCss, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
@@ -64,6 +65,8 @@ import { allParents, scene, type SceneEntry } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
 import {
   applyPrototypePointer,
+  hasTouchTrigger,
+  isPointerDelayTrigger,
   computeDragScrubProgress,
   DRAG_THRESHOLD_PX,
   normalizePrototypeKey,
@@ -934,7 +937,13 @@ export function PrototypePlayer({
     })
   }
 
-  const runPointer = (event: PrototypePointerEvent) => {
+  const { cancelPointerDelay, schedulePointerDelay } = usePrototypePointerDelays(source, settled, current, state.navigation?.serial,
+    restartEpoch, !!dragPreviewState, (id, trigger, ms) => dispatch(id, trigger, undefined, ms))
+  const runPointer = (event: PrototypePointerEvent, target?: HTMLElement) => {
+    const boundary = event.type === 'enter' || event.type === 'leave'
+    const element = boundary ? target ?? activeHoveredRef.current.get(event.id)?.element : undefined
+    if (event.type === 'leave') activeHoveredRef.current.delete(event.id)
+    if (boundary || event.type === 'cancel') cancelPointerDelay(event.id)
     if (event.type === 'down') {
       const dragInteractions = findScrubbableDragInteractions(event.id)
       if (dragInteractions.length) {
@@ -1034,8 +1043,12 @@ export function PrototypePlayer({
       for (const cue of next.cues) {
         if (cue.phase === 'end') {
           current = endPrototypeMaintainedTrigger(settledRef.current, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing', animInput)
-        } else current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger, undefined, animInput)
+        } else {
+          const input = isPointerDelayTrigger(cue.trigger) ? { ...animInput, pointerDelayMs: 0 } : animInput
+          current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger, undefined, input)
+        }
       }
+      if (element) schedulePointerDelay(event.id, event.type === 'enter' ? 'hover' : 'leave', element)
       if (synthesizeClick && pressedRecord) {
         // A variant switch during the press remounts the hotspot, so the
         // browser never dispatches click on the removed element. Replay the
@@ -1071,7 +1084,6 @@ export function PrototypePlayer({
         const sameOwner = !!targetOwner && (targetOwner === hoveredId || isDesignDescendant(parentsRef.current, targetOwner, hoveredId) ||
           (!!targetKey && targetKey === record.ownerKey))
         if (hasBox ? insideRect : sameOwner) continue
-        activeHoveredRef.current.delete(hoveredId)
         runPointerRef.current({ type: 'leave', id: hoveredId })
       }
     }
@@ -1110,7 +1122,6 @@ export function PrototypePlayer({
         runPointerRef.current({ type: cancelled ? 'cancel' : 'up', id: pressedId })
         activePressedRef.current.delete(pressedId)
         if (outside && (activeHoveredRef.current.has(pressedId) || !!stateRef.current.maintainedInteractions?.[pressedId]?.some(m => m.trigger === 'while-hovering'))) {
-          activeHoveredRef.current.delete(pressedId)
           runPointerRef.current({ type: 'leave', id: pressedId })
         }
       }
@@ -1219,9 +1230,11 @@ export function PrototypePlayer({
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
   }, [watchesGamepad])
+  const dedicatedTouch = (event: PointerEvent<HTMLButtonElement>, id: string) =>
+    event.pointerType === 'touch' && hasTouchTrigger(effectivePrototypeInteractions(settledRef.current, id))
   const hotspotEvents = (id: string) => ({
     onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
-      if (event.currentTarget.disabled) return
+      if (event.currentTarget.disabled || dedicatedTouch(event, id)) return
       activeHoveredRef.current.set(id, {
         element: event.currentTarget,
         rect: elementRect(event.currentTarget),
@@ -1230,6 +1243,7 @@ export function PrototypePlayer({
       runPointer({ type: 'enter', id })
     },
     onPointerLeave: (event: PointerEvent<HTMLButtonElement>) => {
+      if (dedicatedTouch(event, id)) return
       const relatedOwner = (event.relatedTarget as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
       // Moving into a child hotspot inside this same component/container must not
       // prematurely end the ancestor's hover hold.
@@ -1241,13 +1255,11 @@ export function PrototypePlayer({
         if (active.overlays.some((target, index) => target === relatedOverlay &&
             (active.overlayPositions?.[index]?.sketchSource === id || active.overlayPositions?.[index]?.triggerId === id))) return
       }
-      activeHoveredRef.current.delete(id)
-      runPointer({ type: 'leave', id })
+      runPointer({ type: 'leave', id }, event.currentTarget)
       for (const hoveredId of activeHoveredRef.current.keys()) {
         if (hoveredId === relatedOwner) continue
         if (relatedOwner && isDesignDescendant(parentsRef.current, relatedOwner, hoveredId)) continue
         if (isDesignDescendant(parentsRef.current, id, hoveredId)) {
-          activeHoveredRef.current.delete(hoveredId)
           runPointer({ type: 'leave', id: hoveredId })
         }
       }
@@ -1265,20 +1277,22 @@ export function PrototypePlayer({
         ownerKey: prototypeNodeOwnerKey(settledRef.current, id),
       })
       event.currentTarget.setPointerCapture?.(event.pointerId)
-      runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
+      const touch = event.pointerType === 'touch' && hasTouchTrigger(interactions)
+      runPointer({ type: 'down', id, x: event.clientX, y: event.clientY, touch })
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
       if (dragScrubRef.current?.started && dragScrubRef.current.hotspotId === id) return
       runPointer({ type: 'move', id, x: event.clientX, y: event.clientY })
     },
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
+      // A touch-down navigation can put a different hotspot under the finger.
+      if (event.pointerType === 'touch' && !activePressedRef.current.has(id)) return
       runPointer({ type: 'up', id })
       activePressedRef.current.delete(id)
       const rect = event.currentTarget.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0 &&
           (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
         if (activeHoveredRef.current.has(id) || !!stateRef.current.maintainedInteractions?.[id]?.some(m => m.trigger === 'while-hovering')) {
-          activeHoveredRef.current.delete(id)
           runPointer({ type: 'leave', id })
         }
       }
@@ -1303,12 +1317,11 @@ export function PrototypePlayer({
       runPointer({ type: 'click', id })
     },
   })
-  const dispatchRef = useRef<(id: string, trigger: Interaction['trigger'], only?: Interaction) => void>(() => {})
-  const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
+  const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction, pointerDelayMs?: number) => {
     try {
       captureScrollSnapshot()
       const previous = stateRef.current
-      const next = prototypeEvent(settledRef.current, previous, id, trigger, only, readAnimationInput())
+      const next = prototypeEvent(settledRef.current, previous, id, trigger, only, { ...readAnimationInput(), pointerDelayMs })
       if (next !== previous && sketch) for (const position of next.overlayPositions ?? [])
         if (position?.sketchSource && !position.sketchAnchor) position.sketchAnchor = overlayAnchor(position.sketchSource)
       if (next !== previous) cancelDragRevert()
@@ -1319,6 +1332,7 @@ export function PrototypePlayer({
       setError(String(e))
     }
   }
+  const dispatchRef = useRef(dispatch)
   dispatchRef.current = dispatch
   useLayoutEffect(() => {
     if (dragPreviewState) return
@@ -2488,7 +2502,7 @@ export function PrototypePlayer({
                 onPointerLeave={event => {
                   const source = hoverOverlayLeaveSource(event.relatedTarget, id, position)
                   if (!source) return
-                  activeHoveredRef.current.delete(source); runPointer({ type: 'leave', id: source })
+                  runPointer({ type: 'leave', id: source })
                 }}
               >
                 <Overlay sketch={sketch} motion={position?.motion}

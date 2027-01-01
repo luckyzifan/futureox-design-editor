@@ -17,7 +17,7 @@ import { applyScopedVariableMode, evaluate, prototypeScalarsEqual, resolveOpenLi
 import { applyRuntimePageVariableModes } from './prototype-page-modes'
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
-import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
+import { interactionMatches, isPointerDelayTrigger, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import {
   clearAllPrototypeExtendedKeys,
   collectDetachedExtendedKey,
@@ -1914,7 +1914,7 @@ export function prototypeEvent(
   id: string,
   trigger: Interaction['trigger'],
   only?: Interaction,
-  input?: { key?: string; animationTimeMs?: Record<string, number> },
+  input?: { key?: string; animationTimeMs?: Record<string, number>; pointerDelayMs?: number },
 ): PrototypeState {
   if ((state.eventCount ?? 0) >= 1024) throw new Error('Prototype preview event budget exceeded; restart preview to reset')
   const next = structuredClone(state)
@@ -1924,6 +1924,9 @@ export function prototypeEvent(
   const candidates = only ? [only] : effectivePrototypeInteractions(initialLiveDoc, id)
   for (const e of candidates) {
     if (!interactionMatches(e, trigger, input?.key, !!only)) continue
+    // Direct callers simulate a complete event. The interactive player sends
+    // one deadline at a time, with zero for the physical pointer boundary.
+    if (input?.pointerDelayMs !== undefined && isPointerDelayTrigger(trigger) && (e.delayMs ?? 0) !== input.pointerDelayMs) continue
     if (e.condition) {
       const liveDoc = prototypeDocument(doc, next)
       const liveSystem = liveDoc.designSystem
@@ -2703,7 +2706,7 @@ export function prototypeEvent(
       }
     }
   }
-  if (next.sketch && !only && (trigger === 'leave' || trigger === 'mouse-up')) {
+  if (next.sketch && !only && !input?.pointerDelayMs && (trigger === 'leave' || trigger === 'mouse-up')) {
     const holdMatch = trigger === 'leave' ? 'while-hovering' : 'while-pressing'
     const slot = next.overlayPositions?.findIndex(p => p?.sketchSource === id && p.sketchHold === holdMatch) ?? -1
     if (slot >= 0) {

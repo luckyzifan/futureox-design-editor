@@ -8,7 +8,7 @@ import { MenuSelect } from './MenuSelect'
 import { booleanOperationLabel } from './property-interface-messages'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
-import { normalizePrototypeKey, prototypeRecordedKey, type PrototypeTrigger } from './prototype-triggers'
+import { isPointerDelayTrigger, normalizePrototypeKey, prototypeRecordedKey, setTriggerAndDelay, type PrototypeTrigger } from './prototype-triggers'
 import {
   clearPrototypeExtendedKeyAt,
   formatPrototypeKeyDisplay,
@@ -814,6 +814,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           ['drag', '拖动'],
                           ['mouse-down', '鼠标按下'],
                           ['mouse-up', '鼠标松开'],
+                          ['touch-down', '触摸按下'],
+                          ['touch-up', '触摸抬起'],
                           ['hover', '鼠标移入'],
                           ['leave', '鼠标移出'],
                           ['while-hovering', '悬停期间'],
@@ -826,9 +828,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         onChange={(nextValue) =>
                           interaction(i, (e, d) => {
                             const next = nextValue as PrototypeTrigger
-                            e.trigger = next
-                            if (next === 'after-delay') e.delayMs ??= 0
-                            else delete e.delayMs
+                            setTriggerAndDelay(e, next, 0)
                             if (next === 'on-media-hit') e.mediaHitTimeMs ??= 0
                             else delete e.mediaHitTimeMs
                             if (next === 'key') e.key = normalizePrototypeKey(e.key) ?? 'Enter'
@@ -937,7 +937,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           ))}
                         </div>
                       )}
-                      {e.trigger === 'after-delay' && (
+                      {(e.trigger === 'after-delay' || isPointerDelayTrigger(e.trigger)) && (
                         <DraftInput
                           editor={editor}
                           forwardHistoryKeys

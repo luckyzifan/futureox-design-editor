@@ -358,3 +358,57 @@ test('#7626 hidden variables cannot become automatic targets in either picker', 
   await act(async () => { host.querySelector<HTMLButtonElement>('details button[role="combobox"][data-value="if"]')!.click() })
   expect(document.querySelector<HTMLButtonElement>('[role="option"][data-value="set-variable"]')?.disabled).toBe(true)
 })
+
+test.each(['popover', 'inspector'])('#6673 %s edits the pointer delay and clears it on unrelated triggers', async surface => {
+  const { doc, b, button } = prototypeDoc()
+  const editor = editorFor(doc)
+  editor.select([button.id])
+  const { host, cycle } = surface === 'popover'
+    ? mountPopover(doc, editor, button.id, b.id)
+    : mount(() => <PendingEditContext.Provider value={editor}>
+      <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />
+    </PendingEditContext.Provider>)
+  const interaction = () => editor.state.doc.prototype?.interactions[button.id][0]
+  const delay = () => host.querySelector<HTMLInputElement>('input[aria-label^="Delay"]')
+  await cycle()
+  expect(delay()).toBeNull()
+  const switchTrigger = async (trigger: string) => {
+    const label = host.querySelector('.interaction-card button[aria-label]')?.getAttribute('aria-label') ?? 'Trigger'
+    await chooseAppSelect(label, trigger, host)
+    await cycle()
+  }
+  await switchTrigger('hover')
+  expect(delay()?.value).toBe('0')
+  const field = delay()
+  if (!field) throw new Error('Missing delay')
+  await commitNumber(field, '245')
+  expect(interaction()).toMatchObject({ trigger: 'hover', delayMs: 245 })
+  await switchTrigger('leave')
+  expect(delay()?.value).toBe('245')
+  expect(interaction()).toMatchObject({ trigger: 'leave', delayMs: 245 })
+  await switchTrigger('click')
+  expect(delay()).toBeNull()
+  expect(interaction()?.delayMs).toBeUndefined()
+  await switchTrigger('after-delay')
+  expect(delay()?.value).toBe(surface === 'popover' ? '300' : '0')
+  await switchTrigger('hover')
+  expect(delay()?.value).toBe('0')
+  expect(interaction()?.delayMs).toBeUndefined()
+})
+
+test('#6673 inspector can author distinct touch down and up events', async () => {
+  const { doc, button } = prototypeDoc()
+  const editor = editorFor(doc)
+  editor.select([button.id])
+  const { host, cycle } = mount(() => <PendingEditContext.Provider value={editor}>
+    <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />
+  </PendingEditContext.Provider>)
+  await cycle()
+  for (const trigger of ['touch-down', 'touch-up']) {
+    const control = host.querySelector('.interaction-card button[aria-label]')
+    await chooseAppSelect(control?.getAttribute('aria-label') ?? 'Trigger', trigger, host)
+    await cycle()
+    expect(editor.state.doc.prototype?.interactions[button.id][0].trigger).toBe(trigger)
+    expect(host.querySelector('input[aria-label^="Delay"]')).toBeNull()
+  }
+})

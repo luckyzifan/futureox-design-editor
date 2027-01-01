@@ -6,6 +6,20 @@ export const PROTOTYPE_TRIGGERS = [
   'click', 'hover', 'leave', 'after-delay', 'drag', 'key', 'mouse-down', 'mouse-up', 'touch-down', 'touch-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end',
 ] as const
 export type PrototypeTrigger = (typeof PROTOTYPE_TRIGGERS)[number]
+
+export function isPointerDelayTrigger(trigger: PrototypeTrigger): trigger is 'hover' | 'leave' {
+  return trigger === 'hover' || trigger === 'leave'
+}
+
+/** Only enter/leave share a delay. An after-delay timeout or legacy media
+ * timestamp must never accidentally become a pointer delay. */
+export function setTriggerAndDelay(event: { trigger: PrototypeTrigger; delayMs?: number }, next: PrototypeTrigger, defaultTimeout: number) {
+  if (next === 'after-delay') {
+    if (event.trigger !== next || event.delayMs === undefined) event.delayMs = defaultTimeout
+  } else if (!isPointerDelayTrigger(next) || !isPointerDelayTrigger(event.trigger)) delete event.delayMs
+  event.trigger = next
+}
+
 const EXTENDED = new Set<string>(['drag', 'key', 'mouse-down', 'mouse-up', 'touch-down', 'touch-up', 'while-hovering', 'while-pressing', 'on-media-hit', 'on-media-end'])
 const KERNEL_NAMED_KEYS = new Set(['Enter', 'Space', 'Escape', 'Tab', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 const EXTENDED_NAMED_KEYS = new Set([
@@ -187,11 +201,18 @@ export function interactionMatches(
   return !!expected && normalizePrototypeKey(event.key) === expected
 }
 
-export type PrototypeGesture = { id: string; x: number; y: number; dragged: boolean }
+// Legacy mouse-only prototypes still respond to taps. Once the author
+// supplies either touch phase, the entire contact uses the touch path.
+export function hasTouchTrigger(events: readonly { trigger: PrototypeTrigger }[]) {
+  return events.some(item => item.trigger === 'touch-down' || item.trigger === 'touch-up')
+}
+
+export type PrototypeGesture = { id: string; x: number; y: number; dragged: boolean; touch?: boolean }
 export type PrototypePointerEvent =
   | { type: 'enter' | 'leave' | 'up' | 'click'; id: string }
   | { type: 'cancel'; id: string }
-  | { type: 'down' | 'move'; id: string; x: number; y: number }
+  | { type: 'down'; id: string; x: number; y: number; touch?: boolean }
+  | { type: 'move'; id: string; x: number; y: number }
 export type PrototypeCue = { id: string; trigger: PrototypeTrigger; phase: 'run' | 'end' }
 
 /** Translate one pointer event into trigger cues. A drag swallows the following click. */
@@ -209,9 +230,9 @@ export function applyPrototypePointer(
       return { gesture, suppressClick, cues: [run('leave'), end('while-hovering')] }
     case 'down':
       return {
-        gesture: { id: event.id, x: event.x, y: event.y, dragged: false },
+        gesture: { id: event.id, x: event.x, y: event.y, dragged: false, ...(event.touch ? { touch: true } : {}) },
         suppressClick: false,
-        cues: [run('mouse-down'), run('while-pressing')],
+        cues: [run(event.touch ? 'touch-down' : 'mouse-down'), run('while-pressing')],
       }
     case 'move': {
       if (!gesture || gesture.id !== event.id || gesture.dragged) return { gesture, suppressClick, cues: [] }
@@ -223,13 +244,13 @@ export function applyPrototypePointer(
       return {
         gesture: null,
         suppressClick: gesture?.id === event.id && gesture.dragged ? true : suppressClick,
-        cues: [run('mouse-up'), end('while-pressing')],
+        cues: [run(gesture?.touch ? 'touch-up' : 'mouse-up'), end('while-pressing')],
       }
     case 'cancel':
       return {
         gesture: null,
         suppressClick: true,
-        cues: [run('mouse-up'), end('while-pressing')],
+        cues: gesture?.touch ? [end('while-pressing')] : [run('mouse-up'), end('while-pressing')],
       }
     case 'click':
       if (suppressClick) return { gesture, suppressClick: false, cues: [] }
