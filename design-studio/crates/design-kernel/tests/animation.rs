@@ -848,9 +848,21 @@ fn flip_keyframes_interpolate_through_a_collapsed_axis_and_keep_invertible_sampl
 #[test]
 fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
     let mut d = document();
+    let node = d.nodes.get_mut("r").unwrap();
+    node.strokes = serde_json::from_value(json!([{
+        "paint":{"kind":"solid","color":"#331122","visible":false},"width":2
+    }]))
+    .unwrap();
+    node.effects = serde_json::from_value(json!([{
+        "kind":"shadow","color":"#000000","visible":false,"radius":4
+    }]))
+    .unwrap();
     let a = Pose::from(&d.nodes["r"]);
     let mut b = a.clone();
     b.fills[0].visible = false;
+    b.strokes[0].visible = false;
+    b.strokes[0].paint.visible = true;
+    b.effects[0].visible = true;
     b.opacity = 0.5;
     d.animations = vec![Clip {
         id: "fade".into(),
@@ -890,6 +902,9 @@ fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
     .unwrap()
     .0;
     assert_eq!(before.nodes["r"].fills[0].visible, true);
+    assert!(before.nodes["r"].strokes[0].visible);
+    assert!(!before.nodes["r"].strokes[0].paint.visible);
+    assert!(!before.nodes["r"].effects[0].visible);
     assert!((before.nodes["r"].opacity - 0.5005).abs() < 1e-3);
     let after = animation::sample(
         &d,
@@ -901,6 +916,9 @@ fn visibility_keyframes_are_compatible_and_step_at_the_next_keyframe() {
     .unwrap()
     .0;
     assert_eq!(after.nodes["r"].fills[0].visible, false);
+    assert!(!after.nodes["r"].strokes[0].visible);
+    assert!(after.nodes["r"].strokes[0].paint.visible);
+    assert!(after.nodes["r"].effects[0].visible);
     assert!((after.nodes["r"].opacity - 0.5).abs() < 1e-6);
 }
 

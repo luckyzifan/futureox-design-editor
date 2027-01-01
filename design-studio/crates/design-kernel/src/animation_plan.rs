@@ -15,6 +15,10 @@ use crate::scene::{Document, Node};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod style_stacks;
+#[cfg(test)]
+mod style_stacks_tests;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanNode {
     pub scene_node_id: Option<String>,
@@ -424,15 +428,8 @@ impl PlanTree {
                         // topology (for example a shadow is added at the same time).
                         let mut styled_old = a.clone();
                         styled_old.kind = b.kind.clone();
-                        if !crate::animation::paints_compatible(&a.fills, &b.fills) {
-                            styled_old.fills = b.fills.clone();
-                        }
-                        if !crate::animation::strokes_compatible(&a.strokes, &b.strokes) {
-                            styled_old.strokes = b.strokes.clone();
-                        }
-                        if !crate::animation::effects_compatible(&a.effects, &b.effects) {
-                            styled_old.effects = b.effects.clone();
-                        }
+                        let mut b = b;
+                        style_stacks::align(&mut styled_old, &mut b, t);
                         if !crate::animation::networks_compatible(
                             a.network.as_deref(),
                             b.network.as_deref(),
@@ -545,15 +542,8 @@ impl PlanTree {
         } else {
             let mut styled_old = old_pose.clone();
             styled_old.kind = new_pose.kind.clone();
-            if !crate::animation::paints_compatible(&old_pose.fills, &new_pose.fills) {
-                styled_old.fills = new_pose.fills.clone();
-            }
-            if !crate::animation::strokes_compatible(&old_pose.strokes, &new_pose.strokes) {
-                styled_old.strokes = new_pose.strokes.clone();
-            }
-            if !crate::animation::effects_compatible(&old_pose.effects, &new_pose.effects) {
-                styled_old.effects = new_pose.effects.clone();
-            }
+            let mut new_pose = new_pose;
+            style_stacks::align(&mut styled_old, &mut new_pose, progress);
             if !crate::animation::networks_compatible(
                 old_pose.network.as_deref(),
                 new_pose.network.as_deref(),

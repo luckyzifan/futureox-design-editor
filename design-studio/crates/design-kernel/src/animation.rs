@@ -1882,16 +1882,27 @@ pub(crate) fn sample_validated(
             } else {
                 0.
             };
-            (
-                interpolate(
-                    &a.value,
-                    &b.value,
-                    eased,
-                    f64::from(track.rotation_turns) / segments,
-                    doc.color_management,
-                ),
-                u,
-            )
+            let mut pose = interpolate(
+                &a.value,
+                &b.value,
+                eased,
+                f64::from(track.rotation_turns) / segments,
+                doc.color_management,
+            );
+            // Smart Animate switches style visibility at the midpoint. A
+            // timeline holds these discrete flags until the next keyframe,
+            // even if the easing curve reaches or passes 1 early.
+            for (fill, start) in pose.fills.iter_mut().zip(&a.value.fills) {
+                fill.visible = start.visible;
+            }
+            for (stroke, start) in pose.strokes.iter_mut().zip(&a.value.strokes) {
+                stroke.visible = start.visible;
+                stroke.paint.visible = start.paint.visible;
+            }
+            for (effect, start) in pose.effects.iter_mut().zip(&a.value.effects) {
+                effect.visible = start.visible;
+            }
+            (pose, u)
         };
         if let Some(motion_path) = &track.motion_path
             && let Some((px, py, tangent_rad)) = motion_path.sample(path_progress)
