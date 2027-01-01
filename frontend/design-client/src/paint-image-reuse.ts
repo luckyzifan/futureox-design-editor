@@ -1,3 +1,4 @@
+import { EMBEDDED_RASTER_PREFIXES } from './embedded-raster'
 import type { DesignSystem } from './design-system'
 import type { DesignNode, Paint } from './model'
 
@@ -15,8 +16,7 @@ export function imageHint(length: number, first: string) {
 
 // One private transfer or parsed snapshot owns this bounded index. A
 // collision can miss reuse but never substitutes one image for another.
-// Keep separate limits for sampling and comparing an immutable prior row.
-export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = limit) {
+function stringSamples(limit: number) {
   const buckets = 1024
   const samples: string[] = []
   function share(value: string) {
@@ -34,6 +34,12 @@ export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = l
     samples[index] = value
     return value
   }
+  return { samples, share }
+}
+
+// Keep separate limits for sampling and comparing an immutable prior row.
+export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = limit) {
+  const { samples, share } = stringSamples(limit)
   function match(paint?: Paint, before?: Paint) {
     const uri = paint?.image
     if (paint?.kind !== 'image' || typeof uri !== 'string' || uri.length > priorLimit ||
@@ -54,7 +60,7 @@ export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = l
     reuse(row: DesignNode, prior?: DesignNode) {
       visit(row.fills, row.strokes, prior)
       const overrides = row.instance?.overrides, previous = prior?.instance?.overrides
-      if (overrides) for (const key of Object.keys(overrides)) {
+      if (overrides && typeof overrides === 'object') for (const key of Object.keys(overrides)) {
         const fields = overrides[key]
         if (fields) visit(fields.fills, fields.strokes, previous && Object.hasOwn(previous, key) ? previous[key] : undefined)
       }
@@ -62,13 +68,22 @@ export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = l
     reuseStyle(style: DesignSystem['styles'][string]) {
       if (style?.kind === 'paint') visit(style.value, style.strokes)
     },
-    reuseTable(table: unknown) {
+    reuseTable(table: unknown, format: 'raster' | 'sketch') {
       if (!table || typeof table !== 'object' || Array.isArray(table)) return
+      // A parsed Sketch member lacks the MIME prefix of its paint or FD
+      // raster. Seed a separate bounded index with slices of those individual
+      // URIs, never slices of the full JSON. share() still checks every byte.
+      const intern = format === 'sketch' ? stringSamples(limit).share : share
+      if (format === 'sketch') for (const uri of samples) {
+        if (typeof uri !== 'string') continue
+        const prefix = EMBEDDED_RASTER_PREFIXES.find(value => uri.startsWith(value))
+        if (prefix) intern(uri.slice(prefix.length))
+      }
       const images = table as Record<string, unknown>
       for (const key in images) {
         if (!Object.hasOwn(images, key)) continue
         const data = images[key]
-        if (typeof data === 'string') images[key] = share(data)
+        if (typeof data === 'string') images[key] = intern(data)
       }
     },
     clear() { samples.length = 0 },

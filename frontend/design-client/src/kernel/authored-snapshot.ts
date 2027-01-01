@@ -28,19 +28,35 @@ export function readAuthoredSnapshot(json: string, source?: AuthoredSnapshot): D
     images?.reuse(normalized)
     count++
   }
-  const system = document.designSystem
-  if (images && system) {
-    const styles = system.styles
-    for (const key in styles) if (Object.hasOwn(styles, key)) images.reuseStyle(styles[key])
-    images.reuseTable(system.rasterAssets)
-    images.reuseTable(system.sketchContainers?.sketchAssetImageBytes)
-  }
+  if (images) reuseSystemImages(images, document.designSystem)
   rememberDocumentNodeCount(nodes, count)
   return document
+}
+
+function reuseSystemImages(images: ReturnType<typeof paintImageReader>, system: DesignDocument['designSystem']) {
+  if (!system) return
+  const styles = system.styles
+  if (styles && typeof styles === 'object') {
+    for (const key in styles) if (Object.hasOwn(styles, key)) images.reuseStyle(styles[key])
+  }
+  images.reuseTable(system.rasterAssets, 'raster')
+  images.reuseTable(system.sketchContainers?.sketchAssetImageBytes, 'sketch')
 }
 
 /** The native serializer can omit canonical defaults on replacement nodes.
  * Pose-only envelopes are expanded separately from their exact predecessor. */
 export function readAuthoredPatch(json: string): DocumentPatch {
-  return parseDocumentJson<DocumentPatch>(json)
+  const patch = parseDocumentJson<DocumentPatch>(json)
+  // A design-system replacement after an edit can bring the entire image
+  // table back. Only touch the fresh patch, never the preceding document.
+  if (json.length > DIRECT_IMAGE_UNITS && patch?.nodes && typeof patch.nodes === 'object' && patch.fields) {
+    const images = paintImageReader()
+    for (const id in patch.nodes) {
+      if (!Object.hasOwn(patch.nodes, id)) continue
+      const node = patch.nodes[id]
+      if (node) images.reuse(node)
+    }
+    reuseSystemImages(images, patch.fields.designSystem as DesignDocument['designSystem'])
+  }
+  return patch
 }

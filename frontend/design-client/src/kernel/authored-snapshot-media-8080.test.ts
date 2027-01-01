@@ -4,7 +4,8 @@ import { expect, test } from 'vitest'
 import { emptySystem } from '../design-system'
 import { serializeDocumentJson } from '../document-compact-json'
 import { blank, node, paint, stroke, type Paint } from '../model'
-import { readAuthoredSnapshot } from './authored-snapshot'
+import { applyDocumentPatch } from '../document-patch'
+import { readAuthoredPatch, readAuthoredSnapshot } from './authored-snapshot'
 
 function heapSampler() {
   const gc = (globalThis as { gc?: () => void }).gc ?? (() => {
@@ -136,4 +137,85 @@ test('#8080 alternating images with a shared prefix stay distinct without retain
   }
   expect(serializeDocumentJson(snapshot) === json).toBe(true)
   expect(retained).toBeLessThan(6 * 1024 * 1024)
+})
+
+// A Sketch image can survive twice in the FD wire: one bare archive member
+// and one prefixed paint/raster. Keep the wire live and count only the decoded
+// snapshot or patch, using different sizes to exercise independent assets.
+test.each(['snapshot', 'patch'])('#8066 #8067 #8080 %s shares verified archive bytes with their raster or paint', async kind => {
+  const heap = heapSampler()
+  const doc = blank('图像原稿')
+  const system = doc.designSystem = emptySystem()
+  const members: Record<string, string> = Object.create(null)
+  const rasters: Record<string, string> = {}
+  system.sketchContainers = { sketchAssetImageBytes: members }
+  system.rasterAssets = rasters
+  const count = 12
+  const prefix = (i: number) => i % 2 ? 'data:image/jpeg;base64,' : 'data:image/png;base64,'
+  const paths = Array.from({ length: count }, (_, i) => 'images/' + i + '.png')
+  const ids = paths.map((_, i) => 'fd-raster:00000000-0000-4000-8000-' + String(i).padStart(12, '0'))
+  for (let i = 0; i < count; i++) {
+    const layer = node('rectangle')
+    const data = 'A'.repeat(1024 * 1024 + i * 4)
+    const image = prefix(i) + data
+    members[paths[i]] = data
+    if (i % 4 === 0) {
+      rasters[ids[i]] = image
+      layer.fills = [photo(ids[i])]
+    } else if (i % 4 === 1) layer.fills = [photo(image)]
+    else if (i % 4 === 2) layer.strokes = [{ ...stroke(), paint: photo(image) }]
+    else system.styles[layer.id] = { name: layer.id, kind: 'paint', value: [photo(image)] }
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children.push(layer.id)
+  }
+  const patch = { nodes: doc.nodes, fields: { designSystem: system } }
+  const wire = serializeDocumentJson(kind === 'snapshot' ? doc : patch)
+  expect(wire.endsWith('}')).toBe(true)
+  const start = await heap()
+  const restored = kind === 'snapshot' ? readAuthoredSnapshot(wire) : applyDocumentPatch(blank(), readAuthoredPatch(wire))
+  const retained = await heap() - start
+  const archive = restored.designSystem?.sketchContainers?.sketchAssetImageBytes as Record<string, string>
+  expect(Object.keys(archive)).toEqual(paths)
+  for (const [i, id] of doc.pages[0].children.entries()) {
+    const row = restored.nodes[id]
+    const value = i % 4 === 0 ? restored.designSystem?.rasterAssets?.[ids[i]]
+      : i % 4 === 1 ? row.fills[0].image
+      : i % 4 === 2 ? row.strokes[0].paint.image
+      : (restored.designSystem?.styles[id].value as Paint[])[0].image
+    expect(archive[paths[i]] === members[paths[i]]).toBe(true)
+    expect(value === prefix(i) + members[paths[i]]).toBe(true)
+  }
+  expect(wire.length).toBeGreaterThan(24 * 1024 * 1024)
+  expect(retained).toBeLessThan(16 * 1024 * 1024)
+})
+
+test('#8080 shared size, header and suffix cannot replace an edited archive payload or alter metadata', () => {
+  const doc = blank()
+  const a = 'A'.repeat(5 * 1024 * 1024)
+  const b = a.slice(0, 4000000) + 'B' + a.slice(4000001)
+  const edited = a.slice(0, 4000000) + 'C' + a.slice(4000001)
+  const system = doc.designSystem = emptySystem()
+  const image = 'data:image/webp;base64,' + a
+  const other = 'data:image/png;base64,' + b
+  const row = node('rectangle')
+  row.fills = [photo(image), photo(other)]
+  doc.nodes[row.id] = row
+  doc.pages[0].children.push(row.id)
+  const original = { 'images/a': edited, 'images/b': b, 'images/c': a }
+  system.sketchContainers = { sketchAssetImageBytes: original }
+  const wire = serializeDocumentJson(doc)
+  const old = readAuthoredSnapshot(wire)
+  const replacement = { ...original, 'images/a': b, 'images/c': edited }
+  const patch = readAuthoredPatch(JSON.stringify({ nodes: { [row.id]: row, removed: null },
+    fields: { designSystem: { ...system, sketchContainers: { sketchAssetImageBytes: replacement } }, name: null } }))
+  const fresh = applyDocumentPatch(old, patch)
+  expect(patch.nodes.removed).toBeNull()
+  expect(patch.fields.name).toBeNull()
+  for (const key of Object.keys(original) as (keyof typeof original)[]) {
+    expect((old.designSystem?.sketchContainers?.sketchAssetImageBytes as typeof original)[key] === original[key]).toBe(true)
+    expect((fresh.designSystem?.sketchContainers?.sketchAssetImageBytes as typeof original)[key] === replacement[key]).toBe(true)
+  }
+  expect(fresh.nodes[row.id].fills[0].image === image).toBe(true)
+  expect(fresh.nodes[row.id].fills[1].image === other).toBe(true)
+  expect(() => readAuthoredPatch(wire.slice(0, -1))).toThrow()
 })
