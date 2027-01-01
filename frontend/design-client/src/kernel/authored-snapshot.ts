@@ -1,3 +1,5 @@
+import { DIRECT_IMAGE_UNITS } from '../document-text-transfer'
+import { paintImageReader } from '../paint-image-reuse'
 import type { DesignDocument } from '../model'
 import { parseDocumentJson } from '../document-compact-json'
 import { nodeFromKernel, type DocumentPatch } from '../document-patch'
@@ -12,6 +14,10 @@ export function readAuthoredSnapshot(json: string, source?: AuthoredSnapshot): D
   const document = parseDocumentJson(json) as DesignDocument
   // Parsing owns the complete fresh table. Normalize rows in place instead
   // of cloning and reassigning a second complete dictionary on cold load.
+  // Parsing the wire recreates independent image strings even when the
+  // editor shared them. Only coalesce exact strings on these fresh rows,
+  // never mutate a previous snapshot or retain the lookup across frames.
+  const images = json.length > DIRECT_IMAGE_UNITS ? paintImageReader() : undefined
   const nodes = document.nodes
   let count = 0
   for (const id of Object.keys(nodes)) {
@@ -19,7 +25,15 @@ export function readAuthoredSnapshot(json: string, source?: AuthoredSnapshot): D
     if (!row) { delete nodes[id]; continue }
     const normalized = nodeFromKernel(row)
     if (row !== normalized) nodes[id] = normalized
+    images?.reuse(normalized)
     count++
+  }
+  const system = document.designSystem
+  if (images && system) {
+    const styles = system.styles
+    for (const key in styles) if (Object.hasOwn(styles, key)) images.reuseStyle(styles[key])
+    images.reuseTable(system.rasterAssets)
+    images.reuseTable(system.sketchContainers?.sketchAssetImageBytes)
   }
   rememberDocumentNodeCount(nodes, count)
   return document

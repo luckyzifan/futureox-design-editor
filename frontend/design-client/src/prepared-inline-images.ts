@@ -1,3 +1,4 @@
+import { imageHint, paintImageReader } from './paint-image-reuse'
 import { styleImageTargets } from './prepared-style-images'
 import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
 import { sketchImageBlocks, type SketchImageBlocks } from './prepared-sketch-images'
@@ -16,18 +17,6 @@ const threshold = ROW_MEDIA_BYTES / 2
 const collectionFloor = ROW_MEDIA_BYTES / 4
 // V8 may flatten the previous URI on the first startsWith comparison.
 const maxReuseUnits = 8 * 1024 * 1024
-
-// FD sorts object keys, so a paint may move to another ordinal on save.
-// Sample the first credit near the URI prefix and beyond common image
-// headers. Numeric hints cannot pin the incoming block. A hit still needs
-// the exact length and a comparison of every byte before publication.
-function imageHint(length: number, first: string) {
-  let hint = length
-  for (const start of [20, Math.min(8192, length - 8)]) {
-    for (let i = start; i < start + 8; i++) hint = (Math.imul(31, hint) + first.charCodeAt(i)) | 0
-  }
-  return hint
-}
 
 function collectionUnits(slots: InlineImage[]) {
   let units = 0
@@ -293,46 +282,8 @@ export function inlineImageReader(
   }
 }
 
-// Ordinary structured clones can repeat a thumbnail in many batches. Keep
-// at most 1024 references to strings already owned by the received rows.
-// A collision costs a missed reuse, never a scan or a paint substitution.
+// Streamed paints already share their blocks. Do not flatten them just
+// to look for further matches within a batch of structured-cloned rows.
 export function rowImageReader(streamed: boolean) {
-  const samples: string[] = []
-  // Streamed paints already share their blocks. Don't flatten them just
-  // to look for further matches in the current transfer.
-  const limit = streamed ? collectionFloor : ROW_MEDIA_BYTES
-  function match(paint?: Paint, before?: Paint) {
-    const uri = paint?.image
-    if (paint?.kind !== 'image' || typeof uri !== 'string' || uri.length > ROW_MEDIA_BYTES ||
-        (uri.length > limit && before?.kind !== 'image') || !uri.startsWith('data:image/')) return
-    const value = before?.kind === 'image' && before.image === uri ? before.image : uri
-    if (uri.length >= 28 && uri.length <= limit) {
-      const index = imageHint(uri.length, uri) & 1023
-      const candidate = samples[index]
-      if (candidate === uri) { paint.image = candidate; return }
-      samples[index] = value
-    }
-    paint.image = value
-  }
-  function visit(fields: Record<string, unknown>, old?: Record<string, unknown>) {
-    const { fills, strokes } = fields
-    if (Array.isArray(fills)) {
-      const previous = Array.isArray(old?.fills) ? old.fills : undefined
-      for (let i = 0; i < fills.length; i++) match(fills[i], previous?.[i])
-    }
-    if (Array.isArray(strokes)) {
-      const previous = Array.isArray(old?.strokes) ? old.strokes : undefined
-      for (let i = 0; i < strokes.length; i++) match(strokes[i]?.paint, previous?.[i]?.paint)
-    }
-  }
-  return {
-    reuse(row: DesignNode, prior?: DesignNode) {
-      visit(row, prior)
-      const overrides = row.instance?.overrides, previous = prior?.instance?.overrides
-      if (overrides) for (const key of Object.keys(overrides)) {
-        if (overrides[key]) visit(overrides[key], previous && Object.hasOwn(previous, key) ? previous[key] : undefined)
-      }
-    },
-    clear() { samples.length = 0 },
-  }
+  return paintImageReader(streamed ? collectionFloor : ROW_MEDIA_BYTES, ROW_MEDIA_BYTES)
 }
