@@ -1,3 +1,4 @@
+import { base64Blocks, minSampleUnits } from './prepared-base64-blocks'
 import { DIRECT_IMAGE_UNITS, type DocumentText } from './document-text-transfer'
 import { detachStandaloneBuffer } from './replace-root-document-id'
 
@@ -7,7 +8,6 @@ export type SketchImages = { fragment: number; start: number; lengths: Record<st
 // startsWith may flatten the old string. Never flatten an unbounded
 // archive member for a speculative comparison on the UI thread.
 const maxReuseUnits = 8 * 1024 * 1024
-const minSampleUnits = 64 * 1024
 const marker = '"sketchAssetImageBytes":{'
 const invalid = () => new Error('文档准备分批 Sketch 图片无效')
 const table = (value: unknown): value is Record<string, unknown> =>
@@ -53,106 +53,20 @@ export function planSketchImages(source: string[], images: unknown, threshold: n
   }
 }
 
-// Equal-size assets often share file headers. Pick a short interior hint
-// across block boundaries, never joining or hashing the full image. A hint
-// selects at most one candidate. Every byte still has to match below.
-const hintOffset = 8192
-const hintLength = 8
-function imageHint(blocks: string[]) {
-  let skip = hintOffset, hint = ''
-  for (const block of blocks) {
-    if (skip >= block.length) { skip -= block.length; continue }
-    hint += block.slice(skip, skip + hintLength - hint.length)
-    if (hint.length === hintLength) break
-    skip = 0
+// Short replies already own the original members in the cloned header.
+// A size hit is only a candidate. The reader verifies every incoming block.
+function* directMembers(direct: unknown) {
+  if (!table(direct)) return
+  for (const key in direct) {
+    if (!Object.hasOwn(direct, key) || !member(key)) continue
+    const value = direct[key]
+    if (typeof value === 'string' && value.length >= minSampleUnits && value.length <= DIRECT_IMAGE_UNITS)
+      yield value
   }
-  return hint
 }
 
-// Index only blocks already owned by this transfer. Most lengths need no
-// secondary index. Even a large group of equal sizes gets one lookup per URI.
 export function sketchImageBlocks(direct?: unknown) {
-  const samples = new Map<number, { first: string[]; variants?: Map<string, string[]> }>()
-  // V8 can flatten each concatenation independently on first inspection.
-  // Share the assembled string per transfer and exact MIME prefix. Bare
-  // archive members use the empty prefix, separate from every paint URI.
-  const strings = new WeakMap<string[], Map<string, string>>()
-  function imageString(blocks: string[], header: string) {
-    let byHeader = strings.get(blocks)
-    if (!byHeader) strings.set(blocks, byHeader = new Map())
-    const existing = byHeader.get(header)
-    if (existing !== undefined) return existing
-    let value = header
-    for (const block of blocks) value += block
-    byHeader.set(header, value)
-    return value
-  }
-  function remember(size: number, blocks: string[]) {
-    const group = samples.get(size)
-    if (!group) { samples.set(size, { first: blocks }); return }
-    const variants = group.variants ??= new Map([[imageHint(group.first), group.first]])
-    const hint = imageHint(blocks)
-    if (!variants.has(hint)) variants.set(hint, blocks)
-  }
-  // Short replies already own the original members in the cloned header.
-  // A size hit is only a candidate. The raster reader still verifies every
-  // incoming credit independently, including the final partial block.
-  if (table(direct)) {
-    for (const key in direct) {
-      if (!Object.hasOwn(direct, key) || !member(key)) continue
-      const value = direct[key]
-      if (typeof value === 'string' && value.length >= minSampleUnits && value.length <= DIRECT_IMAGE_UNITS)
-        remember(value.length, [value])
-    }
-  }
-  return (length: number, header = '', mode: 'whole' | 'inline' | 'raster' = 'whole') => {
-    const size = length - header.length
-    // Ignore tiny archive entries.
-    if (size < minSampleUnits) return
-    const group = samples.get(size)
-    // Rasters arrive after the text. Never index a second table.
-    if (!group && mode === 'raster') return
-    const blocks: string[] | undefined = mode === 'raster' ? undefined : []
-    let sample: string[] | undefined
-    let index = 0, offset = 0, matched = !!group
-    const miss = (last: boolean) => {
-      matched = false
-      if (!last || !blocks) return
-      remember(size, blocks)
-      // A miss must publish only this image's own incoming bytes.
-      if (mode === 'inline') return imageString(blocks, header)
-    }
-    return (piece: string, last: boolean, prior?: string) => {
-      blocks?.push(piece)
-      if (last && prior) {
-        // A reused paint includes its MIME prefix and cannot stand in for
-        // a bare member. Only index the bytes actually kept by this document.
-        if (!header && prior.length === size) remember(size, [prior])
-        return
-      }
-      if (!sample && group) {
-        // A short first credit can still try the original length candidate.
-        sample = group.variants?.get(piece.slice(hintOffset, hintOffset + hintLength)) ?? group.first
-      }
-      if (!matched || !sample) return miss(last)
-      let credit = index || offset ? '' : header
-      for (let at = 0; at < piece.length;) {
-        const block = sample[index]
-        if (!block) return miss(last)
-        const count = Math.min(block.length - offset, piece.length - at)
-        if (!block.startsWith(piece.slice(at, at + count), offset)) return miss(last)
-        // Every verified slice belongs to the current document. Reuse it
-        // immediately so a late edit never requires copying the prefix.
-        if (mode === 'raster') credit += block.slice(offset, offset + count)
-        at += count
-        offset += count
-        if (offset === block.length) { index++; offset = 0 }
-      }
-      if (mode === 'raster') return credit
-      if (!last || index !== sample.length || offset) return
-      return imageString(sample, header)
-    }
-  }
+  return base64Blocks(direct ? directMembers(direct) : undefined)
 }
 export type SketchImageBlocks = ReturnType<typeof sketchImageBlocks>
 

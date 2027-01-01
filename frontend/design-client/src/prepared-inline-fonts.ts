@@ -1,4 +1,5 @@
 import type { DesignDocument } from './model'
+import { base64Blocks } from './prepared-base64-blocks'
 import { resourceLimits } from './resource-budget'
 import { DIRECT_DOCUMENT_TEXT_UNITS, type DocumentText } from './document-text-transfer'
 
@@ -100,6 +101,10 @@ export function inlineFontReader(
     if (Object.keys(slot).length !== (chunked ? 4 : 3) || slot.chunked !== (chunked ? true : undefined)) throw invalid()
   }
   const restored = { ...fonts }
+  // A TTC or OTC stores several face indices in a single file. Compare
+  // only this transfer's verified payloads, keeping face metadata distinct.
+  const catalogue = slots.length > 1 ? base64Blocks() : undefined
+  let compare: ReturnType<NonNullable<typeof catalogue>>
   let next = 0, tail = '', closing = false, partial = '', before = ''
   let candidate: string | undefined
   return {
@@ -127,6 +132,8 @@ export function inlineFontReader(
         if (typeof old === 'string' && old.length === slot.length) candidate = old
       }
       if (candidate && !candidate.startsWith(block, partial.length)) candidate = undefined
+      if (!partial) compare = catalogue?.(slot.length, '', 'inline')
+      const match = compare?.(block, block.length === remaining, candidate)
       // A smaller member of a chunked catalogue can finish in one credit.
       if (slot.chunked && !partial) before = part
       if (block.length < remaining && slot.chunked) {
@@ -145,7 +152,8 @@ export function inlineFontReader(
       }
       // Use one verified string in the model and the wire. Separate
       // ropes can retain two payloads once the font is read.
-      const data = candidate ?? (partial + block)
+      const data = candidate ?? match ?? (partial + block)
+      compare = undefined
       candidate = undefined
       restored[id] = { ...restored[id], data }
       if (!slot.chunked) return { block: data }

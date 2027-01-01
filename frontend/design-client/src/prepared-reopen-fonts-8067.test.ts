@@ -21,6 +21,10 @@ async function receive(family: string, tail: string, size: number, names: string
   document.fonts = Object.fromEntries(keys.map(id => [
     id, { family: family + id, data: id + 'A'.repeat(size - 2) + tail },
   ]))
+  return transfer(document, names.length)
+}
+
+async function transfer(document: ReturnType<typeof blank>, count: number) {
   type Header = Parameters<typeof receivePrepared>[1]
   let reply!: { header: Header; stream: Parameters<typeof receivePrepared>[0] }
   installTestGlobals({ self: { postMessage(message: typeof reply, options: StructuredSerializeOptions) {
@@ -31,7 +35,7 @@ async function receive(family: string, tail: string, size: number, names: string
   } finally { vi.unstubAllGlobals() }
   const { header, stream } = reply
   try {
-    expect(stream.inlineFonts).toHaveLength(names.length)
+    expect(stream.inlineFonts).toHaveLength(count)
     await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
     return header
   } finally { stream.port.close() }
@@ -104,6 +108,40 @@ test('#8067 reading chunked font bytes does not leave a second payload in the wi
   const delta = (await retained()) - start
   expect(result.validatedJson === JSON.stringify(result.document)).toBe(true)
   expect(delta).toBeLessThan(size * names.length * 1.25)
+})
+
+test.each([
+  { count: 48, size: 384 * 1024 },
+  { count: 17, size: 2 * 1024 ** 2 + 128 },
+])('#8067 share collection bytes across $count distinct font faces ($size units)', async ({ count, size }) => {
+  // A TTC has one payload and distinct indices. Include an equal-size file
+  // with the same header and interior hint but an edit in the middle or tail.
+  const editedAt = size > 1024 ** 2 ? 1024 ** 2 : size - 4
+  const bytes = (i: number) => 'A'.repeat(editedAt) + (i === 2 ? 'B' : 'A') + 'A'.repeat(size - editedAt - 4) + 'g=='
+  const names = Array.from({ length: count }, (_, i) => 'collection-' + i)
+  const open = () => {
+    const document = blank('字形集合')
+    document.fonts = Object.fromEntries(names.map((id, index) => [
+      id, { family: 'Face ' + index, index, data: bytes(index) },
+    ]))
+    return transfer(document, count)
+  }
+  const retained = heapSampler()
+  const start = await retained()
+  const result = await open()
+  const received = await retained()
+  const fonts = result.document.fonts!
+  for (const [index, id] of names.entries()) {
+    expect(fonts[id].family).toBe('Face ' + index)
+    expect(fonts[id].index).toBe(index)
+    expect(fonts[id].data === bytes(index)).toBe(true)
+  }
+  // Inspect each assembled string before measuring again. Checking the
+  // complete JSON first could flatten the entire validated document.
+  const inspected = await retained()
+  expect(result.validatedJson === JSON.stringify(result.document)).toBe(true)
+  expect(received - start).toBeLessThan(4 * size)
+  expect(inspected - start).toBeLessThan(4 * size)
 })
 
 test('#8067 a changed middle block invalidates a matching prefix and suffix', () => {
