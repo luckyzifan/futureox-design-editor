@@ -1,45 +1,11 @@
+import { mediaStringSamples } from './media-string-samples'
 import { EMBEDDED_RASTER_PREFIXES } from './embedded-raster'
 import type { DesignSystem } from './design-system'
 import type { DesignNode, Paint } from './model'
 
-// FD sorts object keys, so a paint may move to another ordinal on save.
-// Sample the first credit near the URI prefix and beyond common image
-// headers. Numeric hints cannot pin the incoming block. A hit still needs
-// the exact length and a comparison of every byte before publication.
-export function imageHint(length: number, first: string) {
-  let hint = length
-  for (const start of [20, Math.min(8192, length - 8)]) {
-    for (let i = start; i < start + 8; i++) hint = (Math.imul(31, hint) + first.charCodeAt(i)) | 0
-  }
-  return hint
-}
-
-// One private transfer or parsed snapshot owns this bounded index. A
-// collision can miss reuse but never substitutes one image for another.
-function stringSamples(limit: number) {
-  const buckets = 1024
-  const samples: string[] = []
-  function share(value: string) {
-    if (value.length < 28 || value.length > limit) return value
-    const index = imageHint(value.length, value) & (buckets - 1)
-    const candidate = samples[index]
-    if (candidate === value) return candidate
-    // Two versions of the same asset can alternate throughout a document.
-    // Keep one extra exact candidate per slot, never an unbounded chain.
-    if (candidate !== undefined) {
-      const other = samples[index + buckets]
-      if (other === value) return other
-      samples[index + buckets] = candidate
-    }
-    samples[index] = value
-    return value
-  }
-  return { samples, share }
-}
-
 // Keep separate limits for sampling and comparing an immutable prior row.
 export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = limit) {
-  const { samples, share } = stringSamples(limit)
+  const { samples, share } = mediaStringSamples(limit)
   function match(paint?: Paint, before?: Paint) {
     const uri = paint?.image
     if (paint?.kind !== 'image' || typeof uri !== 'string' || uri.length > priorLimit ||
@@ -73,7 +39,7 @@ export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = l
       // A parsed Sketch member lacks the MIME prefix of its paint or FD
       // raster. Seed a separate bounded index with slices of those individual
       // URIs, never slices of the full JSON. share() still checks every byte.
-      const intern = format === 'sketch' ? stringSamples(limit).share : share
+      const intern = format === 'sketch' ? mediaStringSamples(limit).share : share
       if (format === 'sketch') for (const uri of samples) {
         if (typeof uri !== 'string') continue
         const prefix = EMBEDDED_RASTER_PREFIXES.find(value => uri.startsWith(value))

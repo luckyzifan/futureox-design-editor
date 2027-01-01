@@ -219,3 +219,58 @@ test('#8080 shared size, header and suffix cannot replace an edited archive payl
   expect(fresh.nodes[row.id].fills[1].image === other).toBe(true)
   expect(() => readAuthoredPatch(wire.slice(0, -1))).toThrow()
 })
+
+// A collection stores one binary shared by several independently addressed
+// faces. Keep the wire alive so that only the parsed catalogue is measured.
+test.each(['snapshot', 'patch'])('#8067 #8080 %s shares exact font collection bytes across face indices', async kind => {
+  const heap = heapSampler()
+  const doc = blank('字体集合')
+  const first = 'A'.repeat(1024 * 1024)
+  const second = first.slice(0, 700000) + 'B' + first.slice(700001)
+  const fonts = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [
+    i === 0 ? '__proto__' : 'face-' + i,
+    { family: 'Family ' + i, index: i >> 1, style: i % 2 ? 'Italic' : 'Regular', data: i % 2 ? second : first },
+  ]))
+  doc.fonts = fonts
+  const patch = kind === 'patch'
+  const wire = serializeDocumentJson(patch ? { nodes: {}, fields: { fonts } } : doc)
+  expect(wire.endsWith('}')).toBe(true)
+  const before = await heap()
+  const restored = patch ? applyDocumentPatch(blank(), readAuthoredPatch(wire)) : readAuthoredSnapshot(wire)
+  const retained = await heap() - before
+  const actual = restored.fonts!
+  expect(Object.keys(actual)).toEqual(Object.keys(fonts))
+  for (const [key, face] of Object.entries(fonts)) {
+    const { data, ...metadata } = actual[key]
+    expect(data === face.data).toBe(true)
+    expect(metadata).toEqual({ family: face.family, index: face.index, style: face.style })
+  }
+  expect(serializeDocumentJson(patch ? { nodes: {}, fields: { fonts: actual } } : restored) === wire).toBe(true)
+  actual['face-2'].family = 'Edited'
+  expect(actual['__proto__'].family).toBe('Family 0')
+  expect(fonts['face-2'].family).toBe('Family 2')
+  expect(retained).toBeLessThan(6 * 1024 * 1024)
+})
+
+test('#8067 a font catalogue replacement never borrows stale bytes from a previous snapshot', () => {
+  const first = 'A'.repeat(6 * 1024 * 1024)
+  const middle = first.slice(0, 2000000) + 'B' + first.slice(2000001)
+  const tail = first.slice(0, -4) + 'CAAA'
+  const doc = blank('Collection')
+  doc.fonts = {
+    a: { family: 'A', data: first }, b: { family: 'B', data: first }, c: { family: 'C', data: first },
+  }
+  const wire = serializeDocumentJson(doc)
+  const prior = readAuthoredSnapshot(wire)
+  const fonts = { a: { family: 'A', data: tail }, b: { family: 'B', data: middle }, c: { family: 'C', data: first } }
+  const changed = readAuthoredSnapshot(serializeDocumentJson({ ...doc, fonts }), { json: wire, document: prior })
+  const patch = readAuthoredPatch(serializeDocumentJson({ nodes: {}, fields: { fonts } }))
+  for (const next of [changed, applyDocumentPatch(prior, patch)]) {
+    expect(next.fonts!.a.data === tail).toBe(true)
+    expect(next.fonts!.b.data === middle).toBe(true)
+    expect(next.fonts!.c.data === first).toBe(true)
+  }
+  expect(prior.fonts!.a.data === first).toBe(true)
+  expect(prior.fonts!.b.data === first).toBe(true)
+  expect(applyDocumentPatch(prior, readAuthoredPatch('{"nodes":{},"fields":{"fonts":null}}')).fonts).toBeUndefined()
+})

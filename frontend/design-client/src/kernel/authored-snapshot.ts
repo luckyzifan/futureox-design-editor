@@ -1,4 +1,6 @@
 import { DIRECT_IMAGE_UNITS } from '../document-text-transfer'
+import { mediaStringSamples } from '../media-string-samples'
+import { DIRECT_FONT_UNITS } from '../prepared-inline-fonts'
 import { paintImageReader } from '../paint-image-reuse'
 import type { DesignDocument } from '../model'
 import { parseDocumentJson } from '../document-compact-json'
@@ -29,8 +31,23 @@ export function readAuthoredSnapshot(json: string, source?: AuthoredSnapshot): D
     count++
   }
   if (images) reuseSystemImages(images, document.designSystem)
+  if (json.length > DIRECT_FONT_UNITS) reuseFontCollections(document.fonts)
   rememberDocumentNodeCount(nodes, count)
   return document
+}
+
+// Each face of a TTC carries the complete collection in the JSON wire.
+// Only share equal strings in this fresh catalogue. Face records, indices
+// and the preceding snapshot remain independent of the lookup.
+function reuseFontCollections(fonts: unknown) {
+  if (!fonts || typeof fonts !== 'object' || Array.isArray(fonts)) return
+  const catalogue = fonts as NonNullable<DesignDocument['fonts']>
+  const { share } = mediaStringSamples()
+  for (const key in catalogue) {
+    if (!Object.hasOwn(catalogue, key)) continue
+    const face = catalogue[key]
+    if (typeof face?.data === 'string') face.data = share(face.data)
+  }
 }
 
 function reuseSystemImages(images: ReturnType<typeof paintImageReader>, system: DesignDocument['designSystem']) {
@@ -58,5 +75,6 @@ export function readAuthoredPatch(json: string): DocumentPatch {
     }
     reuseSystemImages(images, patch.fields.designSystem as DesignDocument['designSystem'])
   }
+  if (json.length > DIRECT_FONT_UNITS) reuseFontCollections(patch?.fields?.fonts)
   return patch
 }

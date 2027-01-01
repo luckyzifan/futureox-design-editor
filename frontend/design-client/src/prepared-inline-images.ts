@@ -1,4 +1,5 @@
-import { imageHint, paintImageReader } from './paint-image-reuse'
+import { mediaPayloadHint } from './media-string-samples'
+import { paintImageReader } from './paint-image-reuse'
 import { styleImageTargets } from './prepared-style-images'
 import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
 import { sketchImageBlocks, type SketchImageBlocks } from './prepared-sketch-images'
@@ -219,7 +220,7 @@ export function inlineImageReader(
         if (!offset) {
           if (lengths[index] <= maxReuseUnits) {
             const ordinal = (index - 1) / 2
-            const hint = imageHint(lengths[index], text)
+            const hint = mediaPayloadHint(lengths[index], text)
             // An ambiguous hint falls back to transport order. Never scan
             // other images or compare more than one previous URI.
             byHint.set(hint, byHint.has(hint) ? -1 : ordinal)
