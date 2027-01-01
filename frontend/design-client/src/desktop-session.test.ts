@@ -58,7 +58,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('#8067/#8080 PNG session lifetime at FD export', () => {
+describe('#8067/#8080 PNG session lifetime at native file boundaries', () => {
   function pngOwner(editor: Editor) {
     expect(freezeOwnedDocument(editor.state.doc)).toBe(true)
     const dispose = vi.fn()
@@ -77,6 +77,73 @@ describe('#8067/#8080 PNG session lifetime at FD export', () => {
     }
     return { owner, dispose, factory, revoke, render }
   }
+
+  test.each(['picked', 'dialog', 'catalog', 'pending', 'recovery'] as const)(
+    'retire the idle PNG session before the native %s read, even if it returns no document', async kind => {
+      const f = fixture()
+      await f.session.start()
+      f.edit('Keep this edit')
+      const doc = f.editor.authoredDocument
+      const png = pngOwner(f.editor)
+      const read = vi.fn(async () => cancelled)
+      Object.assign(f.bridge, {
+        openPickedFile: read, openFileDialog: read, openCatalogFile: read, openPendingDocument: read, readRecovery: read,
+      })
+      try {
+        await png.render()
+        await png.render()
+        expect(png.factory).toHaveBeenCalledOnce()
+        const preview = png.owner.getSnapshot()
+        if (kind === 'picked') await f.session.openPicked(new File([], 'copy.fd'))
+        if (kind === 'dialog') await f.session.openDialog()
+        if (kind === 'catalog') await f.session.openCatalogFile({ directoryHandle: 'directory', fileId: 'file' })
+        if (kind === 'pending') await f.session.openPending()
+        if (kind === 'recovery') await f.session.recover()
+        expect(read).toHaveBeenCalledOnce()
+        expect(png.dispose).toHaveBeenCalledBefore(read)
+        expect(png.dispose).toHaveBeenCalledOnce()
+        expect(png.owner.getSnapshot()?.url).toBe(preview?.url)
+        expect(png.revoke).toHaveBeenCalledTimes(1) // Only the first PNG was replaced.
+        expect(f.editor.authoredDocument).toBe(doc)
+        expect(f.editor.canUndo).toBe(true)
+        await png.render()
+        expect(png.factory).toHaveBeenCalledTimes(2)
+      } finally { png.owner.dispose() }
+    },
+  )
+
+  test('a native read leaves running PNGs and other editors alone, and a blocked open keeps the idle worker', async () => {
+    const f = fixture(), other = fixture()
+    await f.session.start()
+    await other.session.start()
+    const png = pngOwner(f.editor), foreign = pngOwner(other.editor)
+    const rendering = deferred<void>(), read = deferred<DesktopResult<DesktopFile>>()
+    f.bridge.openDocument.mockReturnValueOnce(read.promise)
+    f.bridge.readRecovery.mockClear()
+    try {
+      await foreign.render()
+      const running = png.render(rendering.promise)
+      const opening = f.session.open()
+      await turn()
+      expect(f.bridge.openDocument).toHaveBeenCalledOnce()
+      expect(foreign.dispose).not.toHaveBeenCalled()
+      expect(png.dispose).not.toHaveBeenCalled()
+      rendering.resolve()
+      await running
+      expect(await f.session.recover()).toBe(false)
+      expect(f.bridge.readRecovery).not.toHaveBeenCalled()
+      read.resolve(cancelled)
+      expect(await opening).toBe(false)
+      await png.render()
+      expect(png.factory).toHaveBeenCalledOnce()
+      expect(foreign.dispose).not.toHaveBeenCalled()
+    } finally {
+      rendering.resolve()
+      read.resolve(cancelled)
+      png.owner.dispose()
+      foreign.owner.dispose()
+    }
+  })
 
   test('release the idle PNG worker before encoding the FD copy, preserving the preview and undo on cancel', async () => {
     const f = fixture()

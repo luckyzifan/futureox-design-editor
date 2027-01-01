@@ -559,8 +559,8 @@ export class DesktopSession {
   }
   private runOpening<T>(operation: 'open' | 'recover', action: (begin: () => OpeningProgress | undefined) => Promise<T>) {
     return this.run(operation, async () => {
-      let progress: OpeningProgress | undefined
-      let opened = false
+      reclaimIdleExports(this.editor) // The host can return the entire document before parse() learns its size.
+      let progress: OpeningProgress | undefined, opened = false
       try {
         const result = await action(() => progress ??= this.beginOpening?.())
         opened = !!result
