@@ -46,3 +46,19 @@ export function resizeSketchViewport(
     height: handle === 'width' ? start.height : clampViewportDimension(start.height + delta.y),
   }
 }
+
+const pagingKey = 'sketchPrototypePaging'
+
+/** Local playback setting, independent of custom versus frame-sized geometry. */
+export function sketchPaging(doc: DesignDocument, layer: DesignNode | undefined) {
+  return layer?.kind === 'frame' && !!layer.prototypeOverflow && layer.prototypeOverflow !== 'none' &&
+    readSketchNodeBinding(doc, layer, pagingKey) === 'true'
+}
+
+export function writeSketchPaging(doc: DesignDocument, id: string, enabled: boolean) {
+  const layer = doc.nodes[id]
+  if (layer?.kind !== 'frame' || layer.locked || layer.instanceOrigin || layer.componentSet ||
+      !layer.prototypeOverflow || layer.prototypeOverflow === 'none') return
+  if (enabled) setSketchNodeBinding(doc, layer, pagingKey, 'true')
+  else deleteSketchNodeBinding(doc, layer, pagingKey)
+}

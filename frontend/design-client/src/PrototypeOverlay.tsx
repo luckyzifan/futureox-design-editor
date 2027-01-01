@@ -8,6 +8,7 @@ import { rasterUri } from './raster-assets'
 import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, prototypeEase, prototypeFrameView, type Interaction, type PrototypeEasing, type PrototypeMediaRuntime, type SketchOverlayMotion, type SpringParams } from './prototype'
 import { collectTextLinkHotspots, interceptsTextLink, isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
 import { reducedMotionRequested, startTransitionClock } from './prototype-motion'
+import { useSketchPaging } from './prototype-sketch-paging'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { allParents, apply, scene } from './geometry'
@@ -67,7 +68,7 @@ export function Overlay({
   const [scrollOffsets, setScrollOffsets] = useState<Record<string, { x: number; y: number }>>({})
   const scrollOffsetsRef = useRef(scrollOffsets)
   scrollOffsetsRef.current = scrollOffsets
-  const pointerDragRef = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
+  const pointerDragRef = useRef<{ id: number; x: number; y: number; capture?: HTMLElement } | null>(null)
   const overlayViewport = useMemo(() => (sketch ? sketchViewport(doc, doc.nodes[id]) : undefined) ?? { width: box.width, height: box.height }, [doc, id, sketch, box.width, box.height])
   const view = useMemo(() => nestedPrototypeView(doc, id, scrollOffsets, true, true, overlayViewport, sketch),
     [doc, id, scrollOffsets, overlayViewport, sketch])
@@ -130,8 +131,12 @@ export function Overlay({
   const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
   const contentWidth = Number.isFinite(box.width * safeZoom) ? Math.max(0, box.width * safeZoom) : 0
   const contentHeight = Number.isFinite(box.height * safeZoom) ? Math.max(0, box.height * safeZoom) : 0
-  const scrollContextRef = useRef({ doc, pageId, view, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY })
-  scrollContextRef.current = { doc, pageId, view, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY }
+  const pageMoved = useSketchPaging({
+    host: element, view, offsets: scrollOffsetsRef, update: setScrollOffsets, enabled: !!sketch && !inactive, overlay: true,
+    epoch: [scrollRequest?.serial, zoom].join('/'),
+  })
+  const scrollContextRef = useRef({ doc, pageId, view, viewEntries, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY })
+  scrollContextRef.current = { doc, pageId, view, viewEntries, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY }
   useEffect(() => {
     if (inactive || !scrollRequest?.target) return
     const ctx = scrollContextRef.current
@@ -208,12 +213,13 @@ export function Overlay({
   useEffect(() => {
     const target = element.current
     const host = target?.closest<HTMLElement>('[data-prototype-overlay]') ?? target
-    if (!target || !host || !view.ranges.size) return
+    if (!target || !host || inactive || !view.ranges.size) return
     let touchPoint: { id: number; x: number; y: number } | null = null
     const pan = (x: number, y: number, dx: number, dy: number) => {
       const rect = target.getBoundingClientRect()
       const scale = zoom || 1
       const local = { x: (x - rect.left) / scale, y: (y - rect.top) / scale }
+      const { view, viewEntries, overlayEntryTable } = scrollContextRef.current
       const root = overlayEntryTable.get(id)
       const point = root ? apply(root.matrix, local) : local
       const offsets = scrollOffsetsRef.current
@@ -223,6 +229,7 @@ export function Overlay({
       const next = { ...offsets, [move.id]: { x: move.x, y: move.y } }
       scrollOffsetsRef.current = next
       setScrollOffsets(next)
+      pageMoved(move.id)
       return true
     }
     const wheel = (event: WheelEvent) => {
@@ -246,18 +253,20 @@ export function Overlay({
     const dragDown = (event: globalThis.PointerEvent) => {
       if (event.button !== 0 || event.pointerType === 'touch') return
       const hit = event.target as Element | null
-      if (hit?.closest?.('.prototype-hotspot,button,input,select,textarea,a')) return
-      pointerDragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      if (!hit || !target.contains(hit) || hit.closest?.('.prototype-hotspot,button,input,select,textarea,a')) return
+      pointerDragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
       event.stopPropagation()
     }
     const dragMove = (event: globalThis.PointerEvent) => {
       const drag = pointerDragRef.current
       if (!drag || drag.id !== event.pointerId) return
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y
-      if (!drag.moved) {
+      if (!drag.capture) {
         if (Math.hypot(dx, dy) < 3) return
-        drag.moved = true
-        host.setPointerCapture?.(event.pointerId)
+        // Chromium sends the click after pointerup to the capture owner.
+        // Keep it off a dismissible backdrop so a pan cannot close the sheet.
+        drag.capture = host.dataset.overlayCloseOutside === 'true' ? target : host
+        drag.capture.setPointerCapture?.(event.pointerId)
       }
       event.preventDefault()
       event.stopPropagation()
@@ -269,9 +278,9 @@ export function Overlay({
       const drag = pointerDragRef.current
       if (!drag || (pointerId !== undefined && drag.id !== pointerId)) return
       pointerDragRef.current = null
-      if (drag.moved) {
+      if (drag.capture) {
         try {
-          if (host.hasPointerCapture?.(drag.id)) host.releasePointerCapture(drag.id)
+          if (drag.capture.hasPointerCapture?.(drag.id)) drag.capture.releasePointerCapture(drag.id)
         } catch (error) {
           void error
         }
@@ -306,7 +315,7 @@ export function Overlay({
       window.removeEventListener('pointercancel', dragUp)
       window.removeEventListener('blur', dragBlur)
     }
-  }, [box.height, box.width, id, overlayEntryTable, view, viewEntries, zoom])
+  }, [box.height, box.width, id, inactive, view.ranges.size, pageMoved, zoom])
   useLayoutEffect(() => {
     if (transparent && (surfacePendingRef.current || surfacePending)) return
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')

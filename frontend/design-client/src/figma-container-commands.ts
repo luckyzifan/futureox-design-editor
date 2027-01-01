@@ -155,7 +155,7 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
         delete n.prototypeOverflow
         delete n.sketchTemplate
         delete n.spatial
-        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
+        for (const key of ['sketchOverlay', 'sketchPrototypeViewport', 'sketchPrototypePaging', 'figOverlayFrameSettings', 'prototypeDevicePreset', 'prototypeOverlayBackdrop'])
           deleteSketchNodeBinding(draft, n, key)
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {

@@ -34,6 +34,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react'
+import { useSketchPaging } from './prototype-sketch-paging'
 import { nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
 import { effectiveSketchOverlay, formatSketchBackdropCss, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
@@ -704,6 +705,10 @@ export function PrototypePlayer({
   const layerHeight = scrollViewport.height > 0 ? Math.min(frameViewportHeight, scrollViewport.height) : frameViewportHeight
   const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
+  const pageMoved = useSketchPaging({
+    host: scroll, view: nested, offsets: nestedOffsetsRef, update: setNestedOffsets, enabled: !!sketch && !blocked,
+    epoch: [state.navigation?.serial, state.scrollRequest, restartEpoch, zoom].join('/'),
+  })
   const activeHoveredRef = useRef<Map<string, HoveredElementRecord>>(new Map())
   const activePressedRef = useRef<Map<string, PressedElementRecord>>(new Map())
   const suppressSyntheticClickRef = useRef<{ id: string; ownerKey?: string } | null>(null)
@@ -731,18 +736,19 @@ export function PrototypePlayer({
   useLayoutEffect(() => {
     const host = scroll.current
     if (!host || !nested.ranges.size || blocked) return
-    let offsets = nestedOffsets
     const pan = (x: number, y: number, dx: number, dy: number) => {
       const rect = host.getBoundingClientRect()
       const offsetLeft = deviceFrameCrop ? deviceFrameLeft : 0
       const offsetTop = deviceFrameCrop ? deviceFrameTop : 0
       const point = { x: frame.x + (x - rect.left - offsetLeft + host.scrollLeft) / zoom,
         y: frame.y + (y - rect.top - offsetTop + host.scrollTop) / zoom }
+      const offsets = nestedOffsetsRef.current
       const move = nestedPrototypeScroll(nested, entries, point, { x: dx / zoom, y: dy / zoom }, offsets)
       if (!move) return false
       if (offsets[move.id]?.x === move.x && offsets[move.id]?.y === move.y) return true
-      offsets = { ...offsets, [move.id]: { x: move.x, y: move.y } }
-      setNestedOffsets(offsets)
+      nestedOffsetsRef.current = { ...offsets, [move.id]: { x: move.x, y: move.y } }
+      setNestedOffsets(nestedOffsetsRef.current)
+      pageMoved(move.id)
       return true
     }
     const wheel = (event: WheelEvent) => {
@@ -766,16 +772,18 @@ export function PrototypePlayer({
       host.removeEventListener('wheel', wheel)
       for (const name of touchTypes) host.removeEventListener(name, touch)
     }
-  }, [nested, nestedOffsets, entries, blocked, frame.x, frame.y, height, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
+  }, [nested, pageMoved, entries, blocked, frame.x, frame.y, height, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
+  const panScene = useRef({ nested, entries })
+  panScene.current = { nested, entries }
   // Desktop pointer drag pans 2D/map scroll frames and nested overflow frames
   // (touch already uses its own gesture). Blank space drags; hotspots keep click.
   useEffect(() => {
     const host = scroll.current
     if (!host) return
-    return installPrototypePointerPan({ host, nested, entries, frame, zoom, blocked, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
+    return installPrototypePointerPan({ host, panScene, pageMoved, frame, zoom, blocked, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
       canDragMainX: scrollX, canDragMainY: scrollY,
       nestedOffsetsRef, setNestedOffsets, setScrollPosition })
-  }, [overflow, scrollX, scrollY, blocked, nested, entries, frame.x, frame.y, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
+  }, [overflow, scrollX, scrollY, blocked, current, state.navigation?.serial, nested.ranges.size, pageMoved, frame.x, frame.y, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
   const slideProgress = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams, viewState.transitionMs)
   const directionalTransition = isDirectionalTransitionStyle(viewState.transitionStyle)
   const cssDirectionalTransition = !smartTransitionActive && directionalTransition

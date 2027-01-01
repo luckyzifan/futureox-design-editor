@@ -23,7 +23,7 @@ const DETACHED_NODE_BINDING_KEYS = [
   'sketchLayerFlags',
   'sketchOverlay',
   'figOverlayFrameSettings',
-  'sketchPrototypeViewport',
+  'sketchPrototypeViewport', 'sketchPrototypePaging',
   'prototypeDevicePreset',
   'prototypeExtendedKeys',
   'sketchPluginOrdinaryGroup',

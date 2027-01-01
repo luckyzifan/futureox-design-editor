@@ -24,7 +24,7 @@ type ContainerType = 'frame' | 'graphic' | 'group' | 'section'
 const FRAME_OVERLAY_BINDING_KEYS = [
   'sketchOverlay',
   'sketchFlowOverlay',
-  'sketchPrototypeViewport',
+  'sketchPrototypeViewport', 'sketchPrototypePaging',
   'figOverlayFrameSettings',
   'prototypeDevicePreset',
   'prototypeOverlayBackdrop',

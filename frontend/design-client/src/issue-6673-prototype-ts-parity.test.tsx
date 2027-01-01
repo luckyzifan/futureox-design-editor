@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import React, { act, useState, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -1349,5 +1351,210 @@ describe('#6673 Section I.4 — Figma Plugin API prototype-reactions full action
       trigger: click,
       actions: [{ type: 'UPDATE_MEDIA_RUNTIME', mediaAction: 'TELEPORT' }],
     }])).toThrow()
+  })
+})
+
+describe('#6673 Sketch prototype page snapping', () => {
+  const binding = 'sketchPrototypePaging'
+  function example(paging: boolean, inOverlay = false) {
+    const doc = blank('Paging')
+    doc.schemaVersion = 44
+    const home = frame('Home', 0, 0, 400, 480)
+    const open = rect('Open sheet', 0, 0, 100, 40)
+    const sheet = frame('Sheet', 450, 0, 300, 400)
+    const feed = frame('Pages', 10, 10, 200, 340)
+    feed.clip = true
+    feed.prototypeOverflow = 'vertical'
+    const item = rect('Last card', 0, 300, 100, 40)
+    feed.children = [item.id]
+    home.children = inOverlay ? [open.id] : [feed.id]
+    sheet.children = inOverlay ? [feed.id] : []
+    doc.pages[0].children = [home.id, sheet.id]
+    for (const layer of [home, sheet, feed, item, ...(inOverlay ? [open] : [])]) doc.nodes[layer.id] = layer
+    doc.prototype = { startNode: home.id, interactions: {} }
+    if (inOverlay) doc.prototype.interactions[open.id] = [{ trigger: 'click', actions: [{ kind: 'overlay', target: sheet.id }] }]
+    writeSketchViewport(doc, feed.id, { name: 'Custom', width: 180, height: 100 })
+    if (paging) setSketchNodeBinding(doc, feed, binding, 'true')
+    return { doc, home, feed, item }
+  }
+
+  test('the local page switch is opt-in, undoable and survives an FD round trip', async () => {
+    interfacePreference.set({ uiMode: 'sketch' })
+    const { doc, feed } = example(false)
+    const ed = new Editor(doc)
+    editors.push(ed)
+    ed.select([feed.id])
+    const show = async (english = true) => {
+      await act(async () => {
+        root?.render(<PendingEditContext.Provider value={ed}>
+          <SketchScrollControls editor={ed} layer={ed.state.doc.nodes[feed.id]} english={english} />
+        </PendingEditContext.Provider>)
+      })
+      return host.querySelector<HTMLInputElement>(english ? '[aria-label="Snap to pages"]' : '[aria-label="分页吸附"]')!
+    }
+    const control = await show()
+    expect(control).not.toBeNull()
+    expect(control.checked).toBe(false)
+    await act(async () => { control.click() })
+    expect((await show(false)).checked).toBe(true)
+    assertWasmValid(ed.state.doc)
+    const reopened = decodeDocumentBinary(encodeDocumentBinary(ed.state.doc)) as DesignDocument
+    expect(readSketchNodeBinding(reopened, reopened.nodes[feed.id], binding)).toBe('true')
+    expect(sketchViewport(reopened, reopened.nodes[feed.id])?.height).toBe(100)
+    ed.undo()
+    expect((await show()).checked).toBe(false)
+    ed.redo()
+    const enabled = await show()
+    expect(enabled.checked).toBe(true)
+    await act(async () => { enabled.click() })
+    expect(readSketchNodeBinding(ed.state.doc, ed.state.doc.nodes[feed.id], binding)).toBeUndefined()
+    ed.change('Lock', draft => { draft.nodes[feed.id].locked = true })
+    expect((await show()).disabled).toBe(true)
+  })
+
+  async function player(paging: boolean, inOverlay: boolean, sketch = true) {
+    const { doc, home, item } = example(paging, inOverlay)
+    interfacePreference.set({ uiMode: sketch ? 'sketch' : 'figma', reducedMotion: true })
+    await act(async () => {
+      root?.render(<PrototypePlayer sketch={sketch} document={doc} pageId={doc.pages[0].id} startNode={home.id} onClose={() => {}} />)
+    })
+    if (inOverlay) await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open sheet"]')!.click() })
+    const area = host.querySelector<HTMLElement>(inOverlay ? '.prototype-overlay' : '[data-testid="prototype-scroll"]')!
+    const offset = () => 300 - renderedDocs.at(-1)!.nodes[item.id].transform[5]
+    const wheel = async (deltaY: number) => {
+      const ev = new window.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 50, clientY: 50, deltaY })
+      await act(async () => { area.dispatchEvent(ev) })
+      return ev.defaultPrevented
+    }
+    const drag = async (type: string, y: number) => {
+      await act(async () => { pointerEvent(area, type, 120, y) })
+    }
+    vi.useFakeTimers()
+    const wait = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(420) }) }
+    return { area, wheel, wait, offset, drag }
+  }
+
+  test.each([false, true])('wheel bursts settle on whole and short final pages, overlay=%s', async overlay => {
+    const { wheel, wait, offset } = await player(true, overlay)
+    expect(await wheel(33)).toBe(true)
+    expect(await wheel(32)).toBe(true)
+    expect(offset()).toBe(65)
+    await wait()
+    expect(offset()).toBe(100)
+    await wheel(35)
+    await wait()
+    expect(offset()).toBe(100)
+    await wheel(108)
+    await wait()
+    expect(offset()).toBe(200)
+    await wheel(24)
+    await wait()
+    expect(offset()).toBe(240)
+  })
+
+  test.each([false, true])('a held drag survives re-renders and snaps only on release, overlay=%s', async overlay => {
+    const { drag, wait, offset } = await player(true, overlay)
+    await drag('pointerdown', 100)
+    await drag('pointermove', 70)
+    expect(offset()).toBe(30)
+    await wait()
+    expect(offset()).toBe(30)
+    await drag('pointermove', 35)
+    expect(offset()).toBe(65)
+    await drag('pointerup', 35)
+    await wait()
+    expect(offset()).toBe(100)
+  })
+
+  test('the overlay content owns drag capture and the following click keeps the sheet open', async () => {
+    const { area, drag } = await player(true, true)
+    const backdrop = area.closest<HTMLElement>('[data-prototype-overlay]')!
+    expect(backdrop.dataset.overlayCloseOutside).toBe('true')
+    const captured = vi.spyOn(HTMLElement.prototype, 'setPointerCapture')
+    await drag('pointerdown', 100)
+    await drag('pointermove', 60)
+    await drag('pointerup', 60)
+    const owner = captured.mock.contexts.at(-1)
+    expect(owner === area).toBe(true)
+    // Chromium delivers the synthesized click to the capture owner.
+    await act(async () => { area.click() })
+    expect(host.contains(area)).toBe(true)
+    await act(async () => { backdrop.click() })
+    expect(host.contains(area)).toBe(false)
+  })
+
+  test.each([false, true])('touch waits for release across multiple projected views, overlay=%s', async overlay => {
+    const { area, wait, offset } = await player(true, overlay)
+    const touch = async (type: string, y?: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'touches', {
+        value: y === undefined ? [] : [{ identifier: 1, clientX: 80, clientY: y }],
+      })
+      await act(async () => { area.dispatchEvent(event) })
+    }
+    await touch('touchstart', 95)
+    await touch('touchmove', 70)
+    await wait()
+    expect(offset()).toBe(25)
+    await touch('touchmove', 35)
+    await touch('touchend')
+    await wait()
+    expect(offset()).toBe(100)
+  })
+
+  test('screen paging follows user input on the enabled axis and leaves programmatic positions alone', async () => {
+    const { doc, home } = example(false)
+    interfacePreference.set({ uiMode: 'sketch', reducedMotion: true })
+    home.prototypeOverflow = 'horizontal'
+    setSketchNodeBinding(doc, home, binding, 'true')
+    await act(async () => {
+      root?.render(<PrototypePlayer sketch document={doc} pageId={doc.pages[0].id} startNode={home.id} onClose={() => {}} />)
+    })
+    const area = host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
+    Object.defineProperties(area, {
+      clientWidth: { value: 120 }, scrollWidth: { value: 397 },
+      clientHeight: { value: 210 }, scrollHeight: { value: 660 },
+    })
+    vi.useFakeTimers()
+    const move = async (x: number, wheel: boolean) => {
+      await act(async () => {
+        if (wheel) area.dispatchEvent(new WheelEvent('wheel', { deltaX: 70, clientX: 330, bubbles: true }))
+        area.scrollLeft = x
+        area.scrollTop = 19
+        area.dispatchEvent(new Event('scroll'))
+        await vi.advanceTimersByTimeAsync(420)
+      })
+    }
+    await move(68, false)
+    expect(area.scrollLeft).toBe(68)
+    await move(157, true)
+    expect(area.scrollLeft).toBe(120)
+    expect(area.scrollTop).toBe(19)
+    await move(269, true)
+    expect(area.scrollLeft).toBe(277)
+    await move(63, false)
+    expect(area.scrollLeft).toBe(63)
+  })
+
+  test('unmount cancels a pending snap without publishing a late projection', async () => {
+    const { wheel, wait } = await player(true, false)
+    await wheel(66)
+    await act(async () => { root?.render(null) })
+    const count = renderedDocs.length
+    await wait()
+    expect(renderedDocs).toHaveLength(count)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  test('free scroll retains the user offset and Figma ignores Sketch bindings', async () => {
+    const free = await player(false, false)
+    await free.wheel(68)
+    await free.wait()
+    expect(free.offset()).toBe(68)
+    vi.useRealTimers()
+    const figma = await player(true, false, false)
+    expect(await figma.wheel(68)).toBe(false)
+    await figma.wait()
+    expect(figma.offset()).toBe(0)
   })
 })

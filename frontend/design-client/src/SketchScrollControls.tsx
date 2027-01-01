@@ -6,7 +6,7 @@ import { sketchFramePresets } from './frame-presets'
 import type { DesignNode } from './model'
 import type { PrototypeOverflow } from './prototype'
 import { sketchWireSources } from './sketch-prototype-actions'
-import { sketchViewport, validViewportDimension, writeSketchViewport, type SketchViewport } from './sketch-prototype-viewport'
+import { sketchPaging, writeSketchPaging, sketchViewport, validViewportDimension, writeSketchViewport, type SketchViewport } from './sketch-prototype-viewport'
 
 export function SketchScrollControls({ editor, layer, layers, english }: { editor: Editor; layer?: DesignNode; layers?: readonly DesignNode[]; english: boolean }) {
   const nodes = layers ?? (layer ? [layer] : [])
@@ -20,6 +20,7 @@ export function SketchScrollControls({ editor, layer, layers, english }: { edito
   const sources = sketchWireSources(editor)
   const editable = nodes.every(node => sources.includes(node.id) && !node.locked)
   const canConfigureViewport = nodes.length === 1 && first.kind === 'frame' && !first.componentSet && !first.instanceOrigin
+  const pagingLabel = english ? 'Snap to pages' : '分页吸附'
   const label = active ? (english ? 'Remove scrolling' : '移除滚动') : (english ? 'Add scrolling' : '添加滚动')
   const setDirection = (mode: PrototypeOverflow) => editor.updateProperties(nodes.map(node => node.id),
     target => { target.prototypeOverflow = mode; if (mode !== 'none') target.clip = true }, '设置原型滚动方向')
@@ -42,6 +43,15 @@ export function SketchScrollControls({ editor, layer, layers, english }: { edito
             aria-label={english ? en : zh} title={english ? en : zh} onClick={() => setDirection(mode)}><Icon size={16}/></button>)}
       </div>
       {canConfigureViewport && <>
+        <label title={english ? 'Local prototype preview in this FD document' : '用于当前 FD 文档的本地原型预览'}>
+          {pagingLabel}
+          <input type="checkbox" role="switch" aria-label={pagingLabel} disabled={!editable}
+            checked={sketchPaging(editor.state.doc, first)}
+            onChange={event => {
+              const checked = event.currentTarget.checked
+              editor.change('设置原型分页吸附', doc => writeSketchPaging(doc, first.id, checked))
+            }} />
+        </label>
         <label>{english ? 'Viewport' : '视口'}
           <SketchSelect value={viewport ? 'custom' : 'frame'} aria-label={english ? 'Viewport' : '视口'} disabled={!editable}
             onChange={e => setSize(e.currentTarget.value === 'frame' ? undefined :

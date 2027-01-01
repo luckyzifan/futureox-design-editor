@@ -440,6 +440,7 @@ describe('#7468 Figma & Sketch Container Conversion Commands', () => {
     const bindingKeys = [
       'sketchOverlay',
       'sketchPrototypeViewport',
+      'sketchPrototypePaging',
       'figOverlayFrameSettings',
       'prototypeDevicePreset',
       'prototypeOverlayBackdrop',
@@ -452,6 +453,7 @@ describe('#7468 Figma & Sketch Container Conversion Commands', () => {
     for (const target of [figFrame, skFrame]) {
       setSketchNodeBinding(doc, target, 'sketchOverlay', 'true')
       setSketchNodeBinding(doc, target, 'sketchPrototypeViewport', '390x844')
+      setSketchNodeBinding(doc, target, 'sketchPrototypePaging', 'true')
       setSketchNodeBinding(doc, target, 'figOverlayFrameSettings', '{"position":"center"}')
       setSketchNodeBinding(doc, target, 'prototypeDevicePreset', 'iphone-15')
       setSketchNodeBinding(doc, target, 'prototypeOverlayBackdrop', 'rgba(0,0,0,0.4)')

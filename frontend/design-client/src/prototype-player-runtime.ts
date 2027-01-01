@@ -175,8 +175,8 @@ export function hoverOverlayLeaveSource(
 
 export function installPrototypePointerPan(options: {
   host: HTMLElement
-  nested: ReturnType<typeof nestedPrototypeView>
-  entries: readonly SceneEntry[]
+  panScene: { current: { nested: ReturnType<typeof nestedPrototypeView>; entries: readonly SceneEntry[] } }
+  pageMoved: (id: string) => void
   frame: Pick<Bounds, 'x' | 'y'>
   zoom: number
   blocked: boolean
@@ -189,9 +189,9 @@ export function installPrototypePointerPan(options: {
   setNestedOffsets: (next: Record<string, Point>) => void
   setScrollPosition: (next: { left: number; top: number }) => void
 }): () => void {
-  const { host, nested, entries, frame, zoom, blocked, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
+  const { host, panScene, pageMoved, frame, zoom, blocked, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
     canDragMainX, canDragMainY, nestedOffsetsRef, setNestedOffsets, setScrollPosition } = options
-  if (!canDragMainX && !canDragMainY && !nested.ranges.size) return () => {}
+  if (!canDragMainX && !canDragMainY && !panScene.current.nested.ranges.size) return () => {}
   let drag: { id: number; x: number; y: number; moved: boolean } | null = null
   const down = (event: globalThis.PointerEvent) => {
     if (event.button !== 0 || blocked || event.pointerType === 'touch') return
@@ -211,6 +211,8 @@ export function installPrototypePointerPan(options: {
     event.preventDefault()
     drag.x = event.clientX
     drag.y = event.clientY
+    // Read the updated geometry without dropping capture on every scroll.
+    const { nested, entries } = panScene.current
     let consumed = false
     if (nested.ranges.size && !blocked) {
       const rect = host.getBoundingClientRect()
@@ -223,6 +225,7 @@ export function installPrototypePointerPan(options: {
         const next = { ...nestedOffsetsRef.current, [moved.id]: { x: moved.x, y: moved.y } }
         nestedOffsetsRef.current = next
         setNestedOffsets(next)
+        pageMoved(moved.id)
         consumed = true
       }
     }
@@ -235,11 +238,16 @@ export function installPrototypePointerPan(options: {
   const up = (event: globalThis.PointerEvent) => {
     if (drag?.id === event.pointerId) drag = null
   }
+  const blur = () => { drag = null }
+  window.addEventListener('blur', blur)
+  host.addEventListener('lostpointercapture', up)
   host.addEventListener('pointerdown', down)
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)
   window.addEventListener('pointercancel', up)
   return () => {
+    window.removeEventListener('blur', blur)
+    host.removeEventListener('lostpointercapture', up)
     host.removeEventListener('pointerdown', down)
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)

@@ -18,7 +18,7 @@ export const sketchInheritedCopyBindings = [
   // Presentation settings are node-owned metadata, distinct from reaction targets.
   'sketchOverlay',
   'figOverlayFrameSettings',
-  'sketchPrototypeViewport',
+  'sketchPrototypeViewport', 'sketchPrototypePaging',
   'prototypeDevicePreset',
   'sketchFlowOverlay',
   'prototypeExtendedKeys',

@@ -42,7 +42,7 @@ const RETAINED_REPLACE_BINDING_KEYS = [
   'sketchExportFormatFields', 'sketchTrimTransparentPixels', 'sketchExportLayerOptions',
   'sketchExportIncludedLayerIds', 'exportGroupContentsOnly', 'sketchOmitFrameFillInExport',
   'sketchSourceHotspot', 'sketchFlowOverlay', 'sketchOverlay', 'figOverlayFrameSettings',
-  'sketchPrototypeViewport', 'prototypeDevicePreset', 'prototypeExtendedKeys',
+  'sketchPrototypeViewport', 'sketchPrototypePaging', 'prototypeDevicePreset', 'prototypeExtendedKeys',
 ] as const
 
 function replaceMessage(key: keyof typeof REPLACE_MESSAGES['en']): string {
