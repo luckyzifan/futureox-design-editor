@@ -3,7 +3,7 @@ import { paintImageReader } from './paint-image-reuse'
 import { styleImageTargets } from './prepared-style-images'
 import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
 import { sketchImageBlocks, type SketchImageBlocks } from './prepared-sketch-images'
-import { DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES } from './document-text-transfer'
+import { DIRECT_IMAGE_UNITS, IMAGE_COLLECTION_FLOOR, ROW_MEDIA_BYTES } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 type Field = 'fills' | 'strokes'
@@ -13,15 +13,12 @@ const marker = prefix + 'data:image/'
 // Two images above half the row budget can never share a batch. On a
 // streamed wire keep those payloads only in the text, isolated from Unicode.
 const threshold = ROW_MEDIA_BYTES / 2
-// Keep descriptor and credit counts bounded even for thumbnail-heavy files.
-// Four images in this band cannot fit in one ordinary row batch.
-const collectionFloor = ROW_MEDIA_BYTES / 4
 // V8 may flatten the previous URI on the first startsWith comparison.
 const maxReuseUnits = 8 * 1024 * 1024
 
 function collectionUnits(slots: InlineImage[]) {
   let units = 0
-  for (const slot of slots) if (slot.length <= threshold) units += slot.length
+  for (const slot of slots) if (!slot.style && slot.length <= threshold) units += slot.length
   return units
 }
 
@@ -35,7 +32,7 @@ export function planInlineImages(
   let possible = 0
   const ordinary = matchImages(source, nodes, ids, minimumUnits, threshold, size => { possible += size })
   if (possible <= remaining) return ordinary
-  const combined = matchImages(source, nodes, ids, minimumUnits, collectionFloor)
+  const combined = matchImages(source, nodes, ids, minimumUnits, IMAGE_COLLECTION_FLOOR)
   if (!combined || collectionUnits(combined.slots) <= remaining) return ordinary
   // A reordered or escaped small paint can obscure a later large one. Never
   // put a previously isolated large payload back in a structured clone.
@@ -72,7 +69,7 @@ function matchImages(
     const id = ids[row], node = nodes[id]
     function visit(paint: Paint | undefined, field: Field, index: number, override?: number) {
       const image = paint?.image
-      if (paint?.kind !== 'image' || typeof image !== 'string' || image.length <= collectionFloor) return
+      if (paint?.kind !== 'image' || typeof image !== 'string' || image.length <= IMAGE_COLLECTION_FLOOR) return
       if (image.length <= cutoff) {
         skipped?.(image.length)
         return
@@ -170,18 +167,18 @@ export function inlineImageReader(
   prior?: (ordinal: number, hint: number) => string | undefined, archiveUnits = 0, shared?: SketchImageBlocks,
   styles?: NonNullable<DesignDocument['designSystem']>['styles'],
 ) {
-  if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / collectionFloor) throw invalid()
+  if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / IMAGE_COLLECTION_FLOOR) throw invalid()
   const lengths: number[] = []
   let end = 0
   let previous: InlineImage | undefined
   for (const slot of slots) {
     if (!slot || Object.keys(slot).length !== (slot.override === undefined && !slot.style ? 5 : 6) ||
-        (slot.style !== undefined && (slot.style !== true || slot.override !== undefined || slot.length <= ROW_MEDIA_BYTES)) ||
+        (slot.style !== undefined && (slot.style !== true || slot.override !== undefined)) ||
         (slot.override !== undefined && (!Number.isSafeInteger(slot.override) || slot.override < 0)) ||
         !Number.isSafeInteger(slot.row) || slot.row < 0 || (!slot.style && slot.row >= count) ||
         (slot.field !== 'fills' && slot.field !== 'strokes') || !Number.isSafeInteger(slot.index) || slot.index < 0 ||
         !Number.isSafeInteger(slot.start) || slot.start <= end ||
-        !Number.isSafeInteger(slot.length) || slot.length <= collectionFloor || slot.start + slot.length >= length) throw invalid()
+        !Number.isSafeInteger(slot.length) || slot.length <= IMAGE_COLLECTION_FLOOR || slot.start + slot.length >= length) throw invalid()
     lengths.push(slot.start - end, slot.length)
     end = slot.start + slot.length
     if (slot.style) continue
@@ -286,5 +283,5 @@ export function inlineImageReader(
 // Streamed paints already share their blocks. Do not flatten them just
 // to look for further matches within a batch of structured-cloned rows.
 export function rowImageReader(streamed: boolean) {
-  return paintImageReader(streamed ? collectionFloor : ROW_MEDIA_BYTES, ROW_MEDIA_BYTES)
+  return paintImageReader(streamed ? IMAGE_COLLECTION_FLOOR : ROW_MEDIA_BYTES, ROW_MEDIA_BYTES)
 }

@@ -137,3 +137,106 @@ test('#8067 a missing style descriptor must not publish a partially restored tab
     expect(header.validatedJson.length).toBe(0)
   } finally { stream.port.close() }
 })
+
+// Each style fits in one media block. The initial header, unlike a node
+// batch, would otherwise clone the whole collection alongside its JSON.
+const thumbnail = 128 * 1024
+const collectionSize = DIRECT_IMAGE_UNITS / thumbnail - 2
+
+test.each([thumbnail, 256 * 1024])('#8067 isolate a collection of %i-unit style images on a short wire', async size => {
+  const count = DIRECT_IMAGE_UNITS / size
+  const doc = sample(size, count - 2)
+  const json = JSON.stringify(doc)
+  const { header, stream } = send(doc, json)
+  try {
+    expect(stream?.inlineImages?.length).toBe(count)
+    expect(stream.inlineImages.every((slot: { style?: boolean }) => slot.style)).toBe(true)
+    expect(header.validatedJson.length).toBe(0)
+    const first = header.document.designSystem.styles[styleKey]
+    expect(first.strokes[0].paint.image).toBe('')
+    expect(first.value[1].image).toBe('')
+    expect(header.document.designSystem.styles.photo0.value[0].image).toBe('')
+    let credits = 0
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.text) credits++
+    })
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(credits).toBe(count + 1)
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+    expect(JSON.stringify(doc) === json).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test.each(['limit', 'tiny', 'escaped'])('#8067 keep %s style collections on the ordinary path', mode => {
+  const size = mode === 'tiny' ? ROW_MEDIA_BYTES / 4 : thumbnail
+  const doc = sample(size, Math.ceil(DIRECT_IMAGE_UNITS / size) - (mode === 'tiny' ? 1 : 2))
+  if (mode !== 'escaped') doc.designSystem!.styles[styleKey].strokes![0].paint.image = uri(size, 'S')
+  const json = JSON.stringify(doc)
+  const text = mode === 'escaped' ? json.replace('image/png', 'image\\/png') : json
+  const message = send(doc, text)
+  try {
+    expect(message.stream).toBeUndefined()
+    expect(message.validatedJson === text).toBe(true)
+    expect(JSON.stringify(message.document) === json).toBe(true)
+  } finally { message.stream?.port.close() }
+})
+
+test('#8067 an escaped thumbnail cannot return large styles to the cloned header', async () => {
+  const doc = sample(thumbnail, collectionSize)
+  doc.designSystem!.styles.banner = { name: 'Banner', kind: 'paint', value: [image(DIRECT_IMAGE_UNITS + 4, 'L')] }
+  const json = JSON.stringify(doc)
+  const text = json.replace('image/png', 'image\\/png')
+  const { header, stream } = send(doc, text)
+  try {
+    expect(stream?.inlineImages?.length).toBe(1)
+    expect(header.document.designSystem.styles.banner.value[0].image).toBe('')
+    expect(header.document.designSystem.styles.photo0.value[0].image.length).toBe(thumbnail)
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(header.validatedJson === text).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test('#8067 reject a short style collection before credit even alongside a large node', () => {
+  const doc = sample(thumbnail, collectionSize)
+  const shape = node('rectangle')
+  shape.fills = [image(DIRECT_IMAGE_UNITS + 4, 'F')]
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children.push(shape.id)
+  const { header, stream } = send(doc)
+  try {
+    const first = stream.inlineImages.find((slot: { style?: boolean }) => slot.style)
+    expect(first?.length).toBe(thumbnail + 4)
+    first.length -= 4
+    const credit = vi.spyOn(stream.port, 'postMessage')
+    expect(() => receivePrepared(stream, header, vi.fn(), vi.fn())).toThrow(/分批图片/)
+    expect(credit).not.toHaveBeenCalled()
+    expect(header.validatedJson.length).toBe(0)
+    expect(header.document.nodes).toEqual({})
+  } finally { stream?.port.close() }
+})
+
+test('#8067 reject a damaged paired thumbnail before publishing any style or row', async () => {
+  const doc = sample(thumbnail, collectionSize)
+  const shape = node('rectangle')
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children.push(shape.id)
+  const { header, stream } = send(doc)
+  try {
+    const last = stream?.inlineImages?.at(-1)
+    expect(last?.length).toBe(thumbnail)
+    let damaged = false
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.at === last.start && data.text?.length > last.length) {
+        data.text[last.length - 1] = 33
+        damaged = true
+      }
+    })
+    await expect(new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))).rejects.toThrow(/分批图片/)
+    expect(damaged).toBe(true)
+    expect(header.document.designSystem.styles.photo0.value[0].image).toBe('')
+    expect(header.validatedJson.length).toBe(0)
+    expect(header.document.nodes).toEqual({})
+  } finally { stream?.port.close() }
+})

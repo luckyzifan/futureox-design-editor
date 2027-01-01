@@ -10,6 +10,9 @@ export const DIRECT_DOCUMENT_TEXT_UNITS = 32 * 1024 * 1024
 // would exceed the direct limit for these bytes alone.
 export const DIRECT_IMAGE_UNITS = DIRECT_DOCUMENT_TEXT_UNITS / 2
 export const ROW_MEDIA_BYTES = 320 * 1024
+// Bound the number of descriptors and credits for thumbnail collections.
+// Four images above this floor cannot share a single ordinary media batch.
+export const IMAGE_COLLECTION_FLOOR = ROW_MEDIA_BYTES / 4
 export type DocumentText = { length: number; fragments?: number[] }
 const chunkUnits = 512 * 1024
 const invalid = () => new Error('文档准备分批文本无效')
