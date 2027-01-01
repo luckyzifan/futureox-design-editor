@@ -2147,6 +2147,7 @@ export function prototypeEvent(
         next.overlays = []; next.overlayPositions = []
         next.scrollTarget = undefined
         next.scrollOffset = undefined
+        next.scrollAlign = undefined
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
           preserveScroll: a.transitionResetScrollPosition !== true && (preserveScroll || a.transitionPreserveScroll === true) }
       }

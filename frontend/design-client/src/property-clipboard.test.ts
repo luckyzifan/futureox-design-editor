@@ -292,3 +292,18 @@ test('selective fills and borders paste copy referenced fd-raster assets into th
   expect(borderTarget.designSystem!.rasterAssets?.[strokeKey]).toBe(png)
   expect(() => validateDocument(borderTarget)).not.toThrow()
 })
+
+test('#6673 only accepts supported alignments on scroll-to actions in the property clipboard', () => {
+  const { source, a } = interactionPasteFixture()
+  const target = node('frame', 120, 0, 100, 100)
+  source.nodes[target.id] = target
+  source.pages[0].children.push(target.id)
+  source.schemaVersion = 44
+  source.prototype = { interactions: { [a.id]: [{ trigger: 'click', actions: [
+    { kind: 'scroll-to', target: target.id, alignX: 'center', alignY: 'end' },
+  ] }] } }
+  const data = copyProperties(source, a.id)
+  expect(readProperties(data).selective?.interactions?.[0].actions[0]).toMatchObject({ alignX: 'center', alignY: 'end' })
+  expect(readProperties(data.replace('"alignX":"center"', '"alignX":"left"')).selective?.interactions).toBeUndefined()
+  expect(readProperties(data.replace('"scroll-to"', '"navigate"')).selective?.interactions).toBeUndefined()
+})

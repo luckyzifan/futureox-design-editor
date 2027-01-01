@@ -76,7 +76,7 @@ import {
 import { applyConcurrentAnimations, usePrototypeAnimations } from './prototype-player-animations'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedHotspotClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeForwardHistory, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+import { alignedScrollTarget, canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedHotspotClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeForwardHistory, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -1378,7 +1378,7 @@ export function PrototypePlayer({
     const element = scroll.current
     if (!target) return
     const cancels: Array<() => void> = []
-    const { moves: nestedTargets, shiftX, shiftY } = planNestedScrollTo(sampled.document, page.id, nested.ranges, state.scrollTarget, state.scrollOffset)
+    const { moves: nestedTargets, shiftX, shiftY } = planNestedScrollTo(sampled.document, page.id, nested.ranges, state.scrollTarget, state.scrollOffset, state.scrollAlign)
     if (nestedTargets.size > 0) {
       if (!state.transitionMs || reducedMotionRequested()) {
         setNestedOffsets(prev => {
@@ -1404,11 +1404,14 @@ export function PrototypePlayer({
       }
     }
     if (element && (scrollX || scrollY || overflow === undefined)) {
-      const targetLeft = Math.max(0, (target.bounds.x - shiftX - frame.x + (state.scrollOffset?.x ?? 0)) * zoom)
-      const targetTop = Math.max(0, (target.bounds.y - shiftY - frame.y + (state.scrollOffset?.y ?? 0)) * zoom)
+      const point = alignedScrollTarget({
+        ...target.bounds, x: target.bounds.x - shiftX - frame.x, y: target.bounds.y - shiftY - frame.y,
+      }, {
+        width: (element.clientWidth || width) / zoom, height: (element.clientHeight || height) / zoom,
+      }, state.scrollOffset, state.scrollAlign)
       const cancelTop = animatePrototypeScroll(element, {
-        left: scrollX ? targetLeft : 0,
-        top: scrollY || overflow === undefined ? targetTop : 0,
+        left: scrollX ? point.x * zoom : 0,
+        top: scrollY || overflow === undefined ? point.y * zoom : 0,
       }, state.transitionMs, state.transitionEasing, undefined, state.transitionSpringParams)
       cancels.push(cancelTop)
     }
@@ -1423,10 +1426,13 @@ export function PrototypePlayer({
         for (const event of ['wheel', 'touchstart', 'pointerdown']) element.removeEventListener(event, interrupt)
       }
     }
-  }, [state.scrollTarget, state.scrollOffset?.x, state.scrollOffset?.y, state.current, state.scrollRequest])
+  }, [state.scrollTarget, state.scrollOffset?.x, state.scrollOffset?.y, state.scrollAlign?.alignX, state.scrollAlign?.alignY, state.current, state.scrollRequest])
   // Hide unrelated roots/siblings while retaining definitions for component resolution.
   const scrolls = scrollX || scrollY || overflow === undefined
   const visibleDoc = useMemo(() => prototypeFrameView(doc, current, scrollX || scrollY).document, [doc, current, scrollX, scrollY])
+  // The DOM scrollport clips the root. Reapplying its authored clip in
+  // document coordinates would hide hotspots reached by scrolling.
+  const hitView = { ...nested, doc: visibleDoc }
   // A pinned layer is drawn on a second, unscrolled surface. Its copy in the
   // scrolling view is hidden so the scroll offset never moves it.
   const fixedViews = useMemo(
@@ -2356,7 +2362,7 @@ export function PrototypePlayer({
                       className="prototype-hotspot"
                       data-prototype-owner={e.id} data-visible={viewState.layerVisibility?.[e.id]}
                       style={prototypeHotspotStyle(doc.nodes[e.id], e, frame, zoom, {
-                        clipPath: nestedHotspotClip(nested, entryTable, doc, e, zoom),
+                        clipPath: nestedHotspotClip(hitView, entryTable, visibleDoc, e, zoom),
                       })}
                       disabled={blockedOwner(e.id) || (!!viewState.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
@@ -2366,7 +2372,7 @@ export function PrototypePlayer({
               <PrototypeTextLinkHotspots hotspotEvents={hotspotEvents} doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
                 excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
                 disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
-                clipForEntry={(e, localSize) => nestedHotspotClip(nested, entryTable, doc, e, zoom, localSize)}
+                clipForEntry={(e, localSize) => nestedHotspotClip(hitView, entryTable, visibleDoc, e, zoom, localSize)}
                 onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
             </div>
           </div>
@@ -2501,7 +2507,7 @@ export function PrototypePlayer({
                   mediaRuntime={viewState.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
                   dispatch={dispatch} hotspotEvents={hotspotEvents}
-                  scrollRequest={state.scrollTarget ? { target: state.scrollTarget, offset: state.scrollOffset, serial: state.scrollRequest, transitionMs: state.transitionMs, transitionEasing: state.transitionEasing, transitionSpringParams: state.transitionSpringParams } : undefined}
+                  scrollRequest={state.scrollTarget ? { target: state.scrollTarget, offset: state.scrollOffset, align: state.scrollAlign, serial: state.scrollRequest, transitionMs: state.transitionMs, transitionEasing: state.transitionEasing, transitionSpringParams: state.transitionSpringParams } : undefined}
                   onOpenLink={url => setState(currentState => ({ ...currentState,
                     pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
               </div>

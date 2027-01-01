@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
+import { PrototypeScrollAlignment } from './PrototypeScrollAlignment'
 import { translateProfessional } from './professional-dialog-messages'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
@@ -827,7 +828,11 @@ export function CanvasPrototypeInteractionPopover({
                 delete targetAction.transitionResetScrollPosition
                 delete targetAction.transitionResetInteractiveComponents
               }
-              if (nextKind !== 'scroll-to') delete targetAction.scrollOffset
+              if (nextKind !== 'scroll-to') {
+                delete targetAction.scrollOffset
+                delete targetAction.alignX
+                delete targetAction.alignY
+              }
               if (nextKind === 'open-link') {
                 targetAction.url = targetAction.url || 'https://example.com'
               } else {
@@ -922,6 +927,8 @@ export function CanvasPrototypeInteractionPopover({
         />
       </label>}
       {action.kind === 'scroll-to' && <>
+        <PrototypeScrollAlignment action={action} en={en} disabled={sourceLocked}
+          onChange={edit => updateInteraction(en ? 'Change scroll alignment' : '修改滚动对齐', (_, draft) => edit(draft))} />
         <label>
           <span>{en ? 'Offset X' : '偏移 X'}</span>
           <DraftNumberInput label={en ? 'Scroll offset X' : '滚动偏移 X'} disabled={sourceLocked} value={action.scrollOffset?.x ?? 0} min={-1e7} max={1e7}

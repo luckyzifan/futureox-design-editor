@@ -2,6 +2,7 @@ import { Plus } from 'lucide-react'
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { AppSelect } from './AppSelect'
+import { PrototypeScrollAlignment } from './PrototypeScrollAlignment'
 import { DraftInput } from './DraftInput'
 import { MenuSelect } from './MenuSelect'
 import { booleanOperationLabel } from './property-interface-messages'
@@ -1314,6 +1315,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           )}
                           {a.kind === 'scroll-to' && (
                             <div className="prototype-scroll-offset-editor" data-testid="prototype-scroll-offset-editor">
+                              <PrototypeScrollAlignment action={a} en={locale === 'en'} disabled={selectedHasLocked}
+                                onChange={edit => action(i, j, edit)} />
                               {(['x', 'y'] as const).map(axis => (
                                 <label className="prototype-inline-field" key={axis}>
                                   <span>{locale === 'en' ? `Offset ${axis.toUpperCase()}` : `偏移 ${axis.toUpperCase()}`}</span>

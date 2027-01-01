@@ -3,7 +3,7 @@ import { apply, bounds, boxPoints, multiply, scene, type SceneEntry } from './ge
 import { tryInverse } from './commands/affine'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { nestedPrototypeClip, prototypeClipBox, type nestedPrototypeView } from './prototype-nested-scroll'
-import type { Interaction, PrototypeState } from './prototype'
+import type { Interaction, PrototypeScrollAlign, PrototypeState } from './prototype'
 import { computeStickyScreenTop, type StickySplit } from './prototype-sticky'
 import { kernelLayoutReady, kernelTextLayout } from './kernel/picking'
 import { indexTextGeometry } from './text-edit-geometry'
@@ -105,12 +105,29 @@ export function prototypeHotspotStyle(
 
 export type NestedScrollMove = { from: Point; to: Point }
 
+// Work in the viewport's local design coordinates. Apply the authored
+// offset after matching the two edges (or centers), before clamping.
+export function alignedScrollTarget(
+  target: Bounds,
+  viewport: Pick<Bounds, 'width' | 'height'>,
+  offset?: Point,
+  align?: PrototypeState['scrollAlign'],
+): Point {
+  const factor = (edge: PrototypeScrollAlign | undefined) =>
+    edge === 'center' ? 0.5 : edge === 'end' ? 1 : 0
+  return {
+    x: target.x + (target.width - viewport.width) * factor(align?.alignX) + (offset?.x ?? 0),
+    y: target.y + (target.height - viewport.height) * factor(align?.alignY) + (offset?.y ?? 0),
+  }
+}
+
 export function planNestedScrollTo(
   sampledDoc: DesignDocument,
   pageId: string,
-  ranges: ReadonlyMap<string, { offset: Point; max: Point }>,
+  ranges: ReadonlyMap<string, { offset: Point; max: Point; width?: number; height?: number }>,
   scrollTarget: string,
-  scrollOffset?: { x: number; y: number },
+  scrollOffset?: Point,
+  align?: PrototypeState['scrollAlign'],
 ): { moves: Map<string, NestedScrollMove>; shiftX: number; shiftY: number } {
   const moves = new Map<string, NestedScrollMove>()
   let shiftX = 0
@@ -133,12 +150,14 @@ export function planNestedScrollTo(
     const invAnc = tryInverse(baseAnc.matrix)
     if (!invAnc) continue
     const corners = targetCorners.map(pt => apply(invAnc, { x: pt.x - absoluteShiftX, y: pt.y - absoluteShiftY }))
-    const localX = Math.min(...corners.map(pt => pt.x))
-    const localY = Math.min(...corners.map(pt => pt.y))
-    if (!Number.isFinite(localX) || !Number.isFinite(localY)) continue
+    const local = alignedScrollTarget(bounds(corners), {
+      width: range.width ?? ancNode.width,
+      height: range.height ?? ancNode.height,
+    }, scrollOffset, align)
+    if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) continue
     const mode = ancNode.prototypeOverflow
-    const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, localX + (scrollOffset?.x ?? 0))) : range.offset.x
-    const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, localY + (scrollOffset?.y ?? 0))) : range.offset.y
+    const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, local.x)) : range.offset.x
+    const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, local.y)) : range.offset.y
     absoluteShiftX += baseAnc.matrix[0] * toX + baseAnc.matrix[2] * toY
     absoluteShiftY += baseAnc.matrix[1] * toX + baseAnc.matrix[3] * toY
     const dx = toX - range.offset.x

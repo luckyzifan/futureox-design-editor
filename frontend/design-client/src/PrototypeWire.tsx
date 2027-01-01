@@ -295,6 +295,8 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
           headAction.kind = 'change-to'
           delete headAction.overlayPosition
           delete headAction.scrollOffset
+          delete headAction.alignX
+          delete headAction.alignY
           if (headAction.transitionStyle && headAction.transitionStyle !== 'none' && headAction.transitionStyle !== 'dissolve') {
             delete headAction.transitionStyle
           }

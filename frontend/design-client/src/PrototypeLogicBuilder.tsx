@@ -1,6 +1,7 @@
 import { SketchSelect } from './SketchSelect'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
+import { PrototypeScrollAlignment } from './PrototypeScrollAlignment'
 import type { InterfaceLocale } from './interface-preference'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
 import { validatePrototype } from './automation/interactions'
@@ -506,6 +507,11 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
       }
       update(i, next)
     }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</SketchSelect><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
+    {a.kind === 'scroll-to' && <PrototypeScrollAlignment action={a} en={locale === 'en'} onChange={edit => {
+      const next = { ...a }
+      edit(next)
+      update(i, next)
+    }} />}
     {modeAction && <>
       <SketchSelect aria-label={tr('变量集合')} value={a.targetVariableSetId || ''} onChange={e => {
         const collection = collections[e.target.value]

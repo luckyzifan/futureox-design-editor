@@ -414,3 +414,44 @@ describe('#6492 Back from stacked Figma overlays', () => {
     expect(host.querySelector('.prototype-player')?.getAttribute('data-presented-frame')).toBe(home.id)
   })
 })
+
+test.each(['screen', 'overlay'] as const)('#6673 aligns the target and its clickable area in the %s', async kind => {
+  const doc = blank('Scroll alignment')
+  doc.schemaVersion = 44
+  const home = frame('Home', 10, 20, 320, 240)
+  const open = rect('Open', 10, 10, 80, 30)
+  const sheet = kind === 'screen' ? home : frame('Sheet', 400, 0, 320, 240)
+  const go = rect('Go', 10, 10, 80, 30)
+  const target = rect('Target', 430, 380, 80, 60)
+  const tail = rect('Tail', 940, 830, 50, 40)
+  sheet.prototypeOverflow = 'both'
+  sheet.clip = true
+  sheet.children = [go.id, target.id, tail.id]
+  doc.nodes = Object.fromEntries([home, sheet, go, target, tail].map(n => [n.id, n]))
+  doc.pages[0].children = [home.id]
+  doc.prototype = { startNode: home.id, interactions: {
+    [go.id]: [{ trigger: 'click', actions: [{ kind: 'scroll-to', target: target.id, durationMs: 0, alignX: 'center', alignY: 'end', scrollOffset: { x: 8, y: 6 } }] }],
+    [target.id]: [{ trigger: 'click', actions: [{ kind: 'back' }] }],
+  } }
+  if (kind === 'overlay') {
+    doc.nodes[open.id] = open
+    home.children = [open.id]
+    doc.pages[0].children.push(sheet.id)
+    doc.prototype.interactions[open.id] = [{ trigger: 'click', actions: [{ kind: 'overlay', target: sheet.id, transitionStyle: 'none' }] }]
+  }
+  const click = (name: string) => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="' + name + '"]')?.click() })
+  await mount(doc, home.id)
+  if (kind === 'overlay') await click('Open')
+  const scroll = host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')
+  if (!scroll) throw new Error('missing scroll viewport')
+  Object.defineProperties(scroll, {
+    clientWidth: { value: 320 }, clientHeight: { value: 240 },
+    scrollWidth: { value: 990 }, scrollHeight: { value: 870 },
+  })
+  await click('Go')
+  const hotspot = host.querySelector<HTMLButtonElement>('[data-prototype-owner="' + target.id + '"]')
+  expect(hotspot).toBeTruthy()
+  expect(parseFloat(hotspot?.style.left ?? '') - scroll.scrollLeft).toBeCloseTo(112, 1)
+  expect(parseFloat(hotspot?.style.top ?? '') - scroll.scrollTop).toBeCloseTo(174, 1)
+  expect(hotspot?.style.clipPath).not.toBe('inset(100%)')
+})

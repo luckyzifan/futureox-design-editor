@@ -288,7 +288,7 @@ const ACTION_KEYS = [
   'targetVariableModeId', 'targetVariableSetId', 'targetVariableSetKey', 'targetVariableData', 'mediaAction',
   'mediaSkipByAmount', 'mediaSkipToTime', 'transitionShouldSmartAnimate', 'transitionOverridesEnabled',
   'transitionPreserveScroll', 'transitionResetScrollPosition', 'transitionResetInteractiveComponents',
-  'transitionResetVideoPosition', 'scrollOffset', 'transitionDurationVar', 'transitionEasingVar', 'clipId',
+  'transitionResetVideoPosition', 'scrollOffset', 'alignX', 'alignY', 'transitionDurationVar', 'transitionEasingVar', 'clipId',
 ] as const
 const ACTION_KINDS = new Set([
   'if', 'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'media',
@@ -331,6 +331,9 @@ function validPrototypeActionShape(raw: unknown, depth = 0): raw is PrototypeAct
   if (kind === 'open-link' && (!isSafePrototypeUrl(raw.url) ||
       (raw.openInNewTab !== undefined && typeof raw.openInNewTab !== 'boolean'))) return false
   if (kind !== 'open-link' && (raw.url !== undefined || raw.openInNewTab !== undefined)) return false
+  for (const edge of [raw.alignX, raw.alignY]) {
+    if (edge !== undefined && (kind !== 'scroll-to' || (edge !== 'start' && edge !== 'center' && edge !== 'end'))) return false
+  }
   if (raw.scrollOffset !== undefined) {
     const offset = raw.scrollOffset as Record<string, unknown>
     if (kind !== 'scroll-to' || !hasOnlyKeys(offset, ['x', 'y']) ||

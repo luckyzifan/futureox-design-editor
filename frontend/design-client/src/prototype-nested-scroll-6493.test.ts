@@ -80,3 +80,33 @@ test('actual software rendered target remains visible after coordinated nested s
   expect(red).toBe(1600)
  }finally{k.free()}
 })
+
+test('#6673 aligns each nested viewport after applying the inner shift and respects prior offsets', () => {
+  const { d, screen, outer, inner, target } = fixture()
+  outer.transform = [0, 1, -1, 0, 400, 0]
+  const offsets = { [outer.id]: { x: 0, y: 30 }, [inner.id]: { x: 0, y: 20 } }
+  const view = nestedPrototypeView(d, screen.id, offsets, true)
+  const plan = planNestedScrollTo(d, d.pages[0].id, view.ranges, target.id, { x: 8, y: 6 }, { alignX: 'end', alignY: 'center' })
+  expect(plan.moves.get(inner.id)?.to).toEqual({ x: 0, y: 176 })
+  expect(plan.moves.get(outer.id)?.to).toEqual({ x: 0, y: 200 })
+  expect(plan.shiftX).toBe(-326)
+  expect(plan.shiftY).toBe(0)
+  const final = Object.fromEntries([...plan.moves].map(([id, move]) => [id, move.to]))
+  const again = nestedPrototypeView(d, screen.id, final, true)
+  expect(planNestedScrollTo(d, d.pages[0].id, again.ranges, target.id, { x: 8, y: 6 }, { alignY: 'center' }).moves.size).toBe(0)
+})
+
+test('#6673 respects the custom viewport, disabled axes and scroll limits', () => {
+  const { d, screen, outer, inner, target } = fixture(true)
+  const view = nestedPrototypeView(d, screen.id, {}, true)
+  const range = view.ranges.get(inner.id)
+  if (!range) throw new Error('missing inner viewport')
+  view.ranges.set(inner.id, { ...range, height: 160, viewport: { width: 300, height: 160 } })
+  const align = { alignX: 'center', alignY: 'end' } as const
+  const plan = planNestedScrollTo(d, d.pages[0].id, view.ranges, target.id, undefined, align)
+  expect(plan.moves.get(inner.id)?.to).toEqual({ x: 0, y: 180 })
+  expect(plan.moves.get(outer.id)?.to).toEqual({ x: 70, y: 0 })
+  const clamped = planNestedScrollTo(d, d.pages[0].id, view.ranges, target.id, { x: -500, y: 500 }, align)
+  expect(clamped.moves.get(inner.id)?.to).toEqual({ x: 0, y: range.max.y })
+  expect(clamped.moves.has(outer.id)).toBe(false)
+})

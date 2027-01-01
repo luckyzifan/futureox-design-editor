@@ -48,8 +48,8 @@ async function commitNumber(input: HTMLInputElement, value: string) {
   })
 }
 
-async function chooseAppSelect(label: string, value: string) {
-  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+async function chooseAppSelect(label: string, value: string, scope: ParentNode = document) {
+  const trigger = scope.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
   expect(trigger, `trigger ${label}`).not.toBeNull()
   await act(async () => { trigger.click() })
   const option = document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!
@@ -174,6 +174,20 @@ test('DesignTools initializes a default action on Add interaction and edits scro
   await commitNumber(offsetX, '14')
   await commitNumber(offsetY, '-6')
   expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].scrollOffset).toEqual({ x: 14, y: -6 })
+  const controls = document.querySelector('[data-testid="prototype-scroll-offset-editor"]')
+  if (!controls) throw new Error('missing scroll controls')
+  const scrollAction = () => editor.state.doc.prototype?.interactions[button.id][0].actions[0]
+  await chooseAppSelect('Scroll alignment X', 'center', controls)
+  await cycle()
+  await chooseAppSelect('Scroll alignment Y', 'end', controls)
+  expect(scrollAction()).toMatchObject({ alignX: 'center', alignY: 'end', scrollOffset: { x: 14, y: -6 } })
+  await cycle()
+  await chooseAppSelect('Scroll alignment X', 'start', controls)
+  expect(scrollAction()?.alignX).toBeUndefined()
+  expect(scrollAction()?.alignY).toBe('end')
+  await act(async () => { editor.undo() })
+  expect(scrollAction()?.alignX).toBe('center')
+  await cycle()
   const resetVideo = document.querySelector<HTMLInputElement>('input[aria-label="重置视频状态"]')!
   await act(async () => { resetVideo.click() })
   expect(editor.state.doc.prototype!.interactions[button.id][0].actions[0].transitionResetVideoPosition).toBe(true)
@@ -251,6 +265,7 @@ test('canvas interaction popover supports set-variable-mode, custom easing, beha
   await chooseAppSelect('Variable mode', 'Dark')
   expect(action0().targetVariableModeId).toBe('Dark')
 
+  await act(async () => root?.unmount())
   const scrollCase = prototypeDoc()
   scrollCase.doc.prototype!.interactions[scrollCase.button.id][0].actions = [{ kind: 'scroll-to', target: scrollCase.b.id }]
   const scrollEditor = editorFor(scrollCase.doc)
@@ -261,6 +276,14 @@ test('canvas interaction popover supports set-variable-mode, custom easing, beha
   await commitNumber(inputX, '12')
   await commitNumber(inputY, '-3')
   expect(scrollEditor.state.doc.prototype!.interactions[scrollCase.button.id][0].actions[0].scrollOffset).toEqual({ x: 12, y: -3 })
+  const selectedAction = () => scrollEditor.state.doc.prototype?.interactions[scrollCase.button.id][0].actions[0]
+  await chooseAppSelect('Scroll alignment Y', 'center')
+  await scroll.cycle()
+  expect(selectedAction()).toMatchObject({ alignY: 'center', scrollOffset: { x: 12, y: -3 } })
+  await chooseAppSelect('Action', 'navigate')
+  expect(selectedAction()?.kind).toBe('navigate')
+  expect(selectedAction()?.alignY).toBeUndefined()
+  expect(selectedAction()?.scrollOffset).toBeUndefined()
 })
 
 test('#6049 prototype scroll offset and reset video round-trip through .fig export and import', () => {
