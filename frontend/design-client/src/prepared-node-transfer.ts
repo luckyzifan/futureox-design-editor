@@ -1,5 +1,5 @@
 import { base64Blocks } from './prepared-base64-blocks'
-import { planStyleImages } from './prepared-style-images'
+import { measureStyleImages, planStyleImages } from './prepared-style-images'
 import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImageBlocks, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, rowImageReader, type InlineImage } from './prepared-inline-images'
@@ -135,20 +135,21 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
     }
   }
   const containers = designSystem?.sketchContainers
-  const sketchThreshold = needsText ? targetBytes : Math.max(targetBytes, DIRECT_IMAGE_UNITS - rowBytes)
+  const styles = needsText || residual > DIRECT_IMAGE_UNITS ? measureStyleImages(designSystem?.styles) : undefined
+  // Count large styles in the scan estimates even when the archive, rows
+  // and styles each fit within the direct allowance by themselves.
+  const styleUnits = styles?.large ?? 0
+  const sketchThreshold = needsText ? targetBytes : Math.max(targetBytes, DIRECT_IMAGE_UNITS - rowBytes - styleUnits)
   const sketch = containers && residual > (needsText ? targetBytes : DIRECT_IMAGE_UNITS)
     ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
-  // Only exact source matches can contribute to the combined threshold.
-  // References, videos and escaped values in rowBytes cannot qualify it.
   let archiveUnits = 0
   if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
-  const inlineLimit = needsText ? 0 : Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
+  const remaining = needsText ? 0 : Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
+  const inlineLimit = Math.max(0, remaining - styleUnits)
   const paints = !inlineLimit || rowBytes > inlineLimit
     ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits) : undefined
-  const streaming = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!paints
-  const inline = streaming || residual > DIRECT_IMAGE_UNITS
-    ? planStyleImages(source, designSystem?.styles, paints, streaming) : paints
-  const streamText = streaming || !!inline
+  const inline = planStyleImages(source, styles, paints, remaining)
+  const streamText = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!inline
   if (direct && !streamText && assetBytes + rowBytes <= targetBytes) {
     self.postMessage(wrap(result))
     return

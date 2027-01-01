@@ -240,3 +240,103 @@ test('#8067 reject a damaged paired thumbnail before publishing any style or row
     expect(header.document.nodes).toEqual({})
   } finally { stream?.port.close() }
 })
+
+function mixedPaints(layerUnits: number, styleUnits: number, archiveUnits = 0) {
+  const doc = blank('图层与样式')
+  const system = doc.designSystem = emptySystem()
+  system.styles[styleKey] = {
+    name: '混合', kind: 'paint', value: [image(styleUnits / 2, 'F')],
+    strokes: [{ ...stroke(), paint: image(styleUnits / 2, 'S') }],
+  }
+  if (archiveUnits) system.sketchContainers = { sketchAssetImageBytes: { 'images/icon.png': 'B'.repeat(archiveUnits) } }
+  if (layerUnits) {
+    const row = node('rectangle')
+    row.fills = [image(layerUnits, 'L')]
+    doc.nodes[row.id] = row
+    doc.pages[0].children.push(row.id)
+  }
+  return doc
+}
+
+test.each([
+  { layer: 9, style: 8, archive: 0 },
+  { layer: 0, style: 8, archive: 9 },
+  { layer: 6, style: 6, archive: 5 },
+])('#8067 count exact paints together for $layer MiB rows, $style MiB styles, $archive MiB archive', async sizes => {
+  const doc = mixedPaints(sizes.layer * big, sizes.style * big, sizes.archive * big)
+  const json = JSON.stringify(doc)
+  const { header, stream } = send(doc, json)
+  try {
+    expect(stream?.inlineImages?.length).toBe(sizes.layer ? 3 : 2)
+    expect(header.validatedJson.length).toBe(0)
+    const styles = header.document.designSystem.styles
+    expect(styles[styleKey].value[0].image.length).toBe(0)
+    expect(styles[styleKey].strokes[0].paint.image.length).toBe(0)
+    if (sizes.archive) expect(header.document.designSystem.sketchContainers.sketchAssetImageBytes).toEqual({})
+    const rows: number[] = []
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.block) rows.push(data.block[doc.pages[0].children[0]].fills[0].image.length)
+    })
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(rows).toEqual(sizes.layer ? [0] : [])
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+    expect(JSON.stringify(doc) === json).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test.each(['limit', 'escaped style', 'escaped row', 'video', 'sparse thumbnails'])(
+  '#8067 do not budget unmatched image bytes on a short mixed wire (%s)', async mode => {
+    const doc = mixedPaints(6 * big, 6 * big, (mode === 'limit' ? 4 : 5) * big)
+    const row = doc.nodes[doc.pages[0].children[0]]
+    if (mode === 'video') row.fills = [{ ...paint('#ffffff'), video: 'V'.repeat(6 * big) }]
+    if (mode === 'sparse thumbnails') row.fills = Array.from({ length: 48 }, () => image(thumbnail, 'L'))
+    const json = JSON.stringify(doc)
+    const start = mode === 'escaped style' ? json.indexOf('"styles":') : json.indexOf('"nodes":')
+    const wire = mode.startsWith('escaped')
+      ? json.slice(0, start) + json.slice(start).replace('image/png', 'image\\/png') : json
+    const reply = send(doc, wire)
+    try {
+      expect(reply.stream?.text).toBeUndefined()
+      expect((reply.header ?? reply).validatedJson === wire).toBe(true)
+      if (reply.stream) await new Promise<void>((ok, fail) => receivePrepared(reply.stream, reply.header, ok, fail))
+      expect(JSON.stringify((reply.header ?? reply).document) === json).toBe(true)
+    } finally { reply.stream?.port.close() }
+  },
+)
+
+test('#8067 retain a standalone style stream across a raster gap without masking unmatched rows', async () => {
+  const doc = mixedPaints(2 * big, 18 * big)
+  const { nodes, designSystem, ...rest } = doc
+  const separated = { ...rest, designSystem: { ...designSystem!, rasterAssets: { [raster]: uri(17 * big, 'R') } }, nodes }
+  const json = JSON.stringify(separated)
+  const { header, stream } = send(separated, json)
+  try {
+    expect(stream.inlineImages?.length).toBe(2)
+    expect(stream.inlineFragment).toBe(0)
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test('#8067 corrupt final style data cannot publish a mixed archive, row or style', async () => {
+  const { header, stream } = send(mixedPaints(6 * big, 6 * big, 5 * big))
+  try {
+    const last = stream?.inlineImages?.findLast((slot: { style?: boolean }) => slot.style)
+    expect(last?.length).toBe(3 * big)
+    let damaged = false
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.text && data.at + data.text.length === last.start + last.length) {
+        data.text[data.text.length - 1] = 33
+        damaged = true
+      }
+    })
+    await expect(new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))).rejects.toThrow(/分批图片/)
+    expect(damaged).toBe(true)
+    expect(header.validatedJson.length).toBe(0)
+    expect(header.document.nodes).toEqual({})
+    expect(header.document.designSystem.sketchContainers.sketchAssetImageBytes).toEqual({})
+    expect(header.document.designSystem.styles[styleKey].value[0].image.length).toBe(0)
+  } finally { stream?.port.close() }
+})

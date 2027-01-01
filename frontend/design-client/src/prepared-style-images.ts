@@ -28,28 +28,43 @@ function* stylePaints(styles: Styles) {
   }
 }
 
-// Styles live in the header, not the node rows. Isolate their exact URI
-// spans in the same credited text fragment, on either side of the nodes.
-// Never discard an existing row plan to optimize a different fragment.
-export function planStyleImages(
-  source: string[], styles: Styles | undefined, inline: ImagePlan | undefined, streaming: boolean,
-): (ImagePlan & { styles?: Styles }) | undefined {
-  if (!styles) return inline
+// This is an upper bound for deciding which other tables to scan. Only
+// the exact, unescaped spans returned by matchStyleImages can be sent.
+export function measureStyleImages(styles: Styles | undefined) {
+  if (!styles) return
   let large = 0, collection = 0
   for (const { image } of stylePaints(styles)) {
     // An existing empty image would be ambiguous with a placeholder.
-    if (!image) return inline
+    if (!image) return
     if (image.length > ROW_MEDIA_BYTES) large += image.length
     else if (image.length > IMAGE_COLLECTION_FLOOR) collection += image.length
   }
-  // Only the style collection itself can justify these additional credits.
-  // An escaped thumbnail must not prevent isolation of larger styles.
-  if (collection > DIRECT_IMAGE_UNITS) {
-    const combined = matchStyleImages(source, styles, inline, IMAGE_COLLECTION_FLOOR)
-    if (combined) return combined
+  if (large || collection > DIRECT_IMAGE_UNITS) return { styles, large, collection }
+}
+
+// Rows and styles must share one credited text fragment. An estimate may
+// allow us to consider a smaller row plan, never to send it on its own.
+export function planStyleImages(
+  source: string[], budget: ReturnType<typeof measureStyleImages>, rows: ImagePlan | undefined, remaining: number,
+): (ImagePlan & { styles?: Styles }) | undefined {
+  const rowUnits = rows?.slots.reduce((sum, slot) => sum + slot.length, 0) ?? 0
+  const standalone = rowUnits > remaining ? rows : undefined
+  if (!budget) return standalone
+  const { styles, large, collection } = budget
+  function match(inline: ImagePlan | undefined, limit: number) {
+    // A thumbnail collection still qualifies independently. An escaped
+    // thumbnail must not prevent isolation of larger style images.
+    if (collection > DIRECT_IMAGE_UNITS) {
+      const combined = matchStyleImages(source, styles, inline, IMAGE_COLLECTION_FLOOR)
+      if (combined) return combined
+    }
+    if (large > limit) return matchStyleImages(source, styles, inline, ROW_MEDIA_BYTES)
   }
-  if (!large || (!streaming && large <= DIRECT_IMAGE_UNITS)) return inline
-  return matchStyleImages(source, styles, inline, ROW_MEDIA_BYTES) ?? inline
+  const combined = match(rows, Math.max(0, remaining - rowUnits))
+  if (combined || standalone || !rows) return combined ?? standalone
+  // A raster gap can separate styles from the speculative rows. Keep the
+  // existing standalone style stream if it qualifies without those rows.
+  return match(undefined, remaining)
 }
 
 function matchStyleImages(source: string[], styles: Styles, inline: ImagePlan | undefined, cutoff: number) {
