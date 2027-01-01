@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { createTestDom } from './test-dom'
 import { Editor } from './engine'
 import { blank, node, uid } from './model'
 import { dispatchEditorCommand } from './editor-commands'
@@ -49,17 +50,24 @@ test.each(['paste', 'cut'] as const)('a modal opened during asynchronous %s pres
   document.nodes[shape.id] = shape; document.pages[0].children.push(shape.id)
   const editor = new Editor(document), gate = deferred<{ status: 'ok'; text: string }>()
   editor.select([shape.id])
-  let modal = false
-  vi.stubGlobal('document', { activeElement: null, querySelector: () => modal ? {} : null })
+  const dom = createTestDom()
+  vi.stubGlobal('document', dom.window.document)
   vi.stubGlobal('window', { coreDesktop: { version: 1, clipboard: { read: () => gate.promise, write: () => gate.promise } } })
-  const before = editor.state.doc, pending = dispatchEditorCommand(editor, command)
-  modal = true
-  gate.resolve({ status: 'ok', text: 'late text' })
-  await pending
-  expect(editor.state.doc).toBe(before)
-  expect(editor.state.selection).toEqual([shape.id])
-  expect(editor.canUndo).toBe(false)
-  editor.dispose()
+  try {
+    const before = editor.state.doc, pending = dispatchEditorCommand(editor, command)
+    const modal = dom.window.document.createElement('section')
+    modal.setAttribute('role', 'alertdialog')
+    modal.setAttribute('aria-modal', 'true')
+    dom.window.document.body.appendChild(modal)
+    gate.resolve({ status: 'ok', text: 'late text' })
+    await pending
+    expect(editor.state.doc).toBe(before)
+    expect(editor.state.selection).toEqual([shape.id])
+    expect(editor.canUndo).toBe(false)
+  } finally {
+    editor.dispose()
+    dom.window.close()
+  }
 })
 
 test('startup recovery can be saved without overwriting an existing SQLite head or entering a permanent create-only conflict', async () => {

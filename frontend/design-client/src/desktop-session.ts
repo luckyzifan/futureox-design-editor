@@ -14,7 +14,7 @@ import {
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
-import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
+import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingOperationEpoch, subscribePendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
 import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
@@ -48,37 +48,9 @@ import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type Workspac
 import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
 import { attachPageHideListener, buildPersistedWorkspaceSession, prunePersistedWorkspaceTab, readPersistedWorkspaceSession, resolveRestorableWorkspaceTabs, WorkspaceSessionScopeResolver, writePersistedWorkspaceSession } from './workspace-session-restore'
 import { LARGE_DOCUMENT_RECLAIM_BYTES, reclaimRendererIdleMemory } from './renderer-memory-reclaim'
+import type { DesktopStatus, LeaveDecision, LeaveReason } from './desktop-session-state'
+export { workspaceTabSwitchPlan, type DesktopStatus, type LeaveDecision, type LeaveReason } from './desktop-session-state'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
-export type LeaveDecision = 'save' | 'discard' | 'cancel'
-export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
-export type DesktopStatus = {
-  dirty: boolean
-  pristineBlank: boolean
-  busy: boolean
-  transitioning: boolean
-  /** The displayed document has been adopted; the file operation still owns its initial write. */
-  persistingAdoptedDocument?: boolean
-  managedOpening?: boolean
-  operation: 'idle' | 'save' | 'open' | 'new' | 'recover' | 'close'
-  displayName?: string
-  error?: string
-  warning?: string
-  recoveryWarning?: string
-  conflict: boolean
-  /** Which store raised the last conflict. Source conflicts need disk actions. */
-  conflictSource?: 'source' | 'workspace'
-  fileReadonly?: boolean
-  fileMissing?: boolean
-  externalChange?: boolean
-  sourceChanged?: boolean
-  workspaceObserver?: boolean
-  storage?: 'sqlite' | 'file'
-  revision?: number
-  /** Disk file this document was opened from; absent for library-only documents. */
-  sourceName?: string
-  /** The canvas has edits that were not written back to `sourceName`. */
-  sourceDirty?: boolean
-}
 type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'readOnly' | 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'flushCameraState' | 'seedRestoredTabSelection' | 'workspaceTabSnapshot' | 'setMutationRestriction' | 'reclaimInactiveTabHistories' | 'subscribeEdits'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
@@ -93,15 +65,6 @@ type WorkspaceCacheEntry = WorkspacePageEntry<ReturnType<typeof retainPreparedDo
 type TabRequest = { id: string; waiters: Array<(opened: boolean) => void> }
 type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
-/** Tab switches during an open/import must not surface the host file lock as
- * a hard failure. A cached snapshot can replace the canvas immediately; a
- * busy editor only queues the switch until that operation releases the document. */
-export function workspaceTabSwitchPlan(input: { sessionBusy: boolean; hostBusy: boolean; cached: boolean; sameDocument: boolean }) {
-  if (input.sameDocument) return 'ignore' as const
-  if (input.sessionBusy) return 'queue' as const
-  if (input.hostBusy) return input.cached ? 'adopt-cache' as const : 'queue' as const
-  return 'read' as const
-}
 export class DesktopSession {
   private readonly tabListeners = new Set<() => void>()
   private tabsValue: WorkspaceTab[] = []
@@ -840,19 +803,33 @@ export class DesktopSession {
     this.workspaceHeads.set(result.id, result.revision)
     return { document, revision: result.revision, updatedAt: result.updatedAt }
   }
-  async refreshLocalHead(id:string,revision:number){
-    if(this.disposed||this.closeSnapshot!==undefined||!this.bridge.workspace||id!==this.currentDocument.id||revision<=(this.workspaceHeads.get(id)||0)||this.dirty||this.operation!=='idle'||(this.editor.interactionActive||this.editor.state.busy)||hasPendingEdits(this.editor))return false
-    const generation=this.generation,version=this.editor.state.version
-    const result=await this.bridge.workspace.open({id})
-    if(this.disposed||this.closeSnapshot!==undefined||id!==this.currentDocument.id||this.generation!==generation||version!==this.editor.state.version||this.dirty||(this.editor.interactionActive||this.editor.state.busy)||hasPendingEdits(this.editor))return false
-    if(result.status!=='ok')return result.status==='cancelled'?false:this.failed(result)
-    if(result.revision<revision)return false
-    const document=await this.parse(result.documentJson)
-    if(this.disposed||this.closeSnapshot!==undefined||id!==this.currentDocument.id||this.generation!==generation||version!==this.editor.state.version||this.dirty||(this.editor.interactionActive||this.editor.state.busy)||hasPendingEdits(this.editor))return false
-    return this.adoptWorkspace(document,result,true)
+  private currentCanvas() {
+    const generation = this.generation, session = this.editor.sessionGeneration, version = this.editor.state.version
+    return () => !this.disposed && this.closeSnapshot === undefined && this.generation === generation &&
+      this.editor.sessionGeneration === session && this.editor.state.version === version &&
+      !this.editor.state.busy && !this.editor.interactionActive && !this.editor.propertyPreviewActive && !hasPendingEdits(this.editor)
   }
+  private async readWorkspaceHead(id: string, revision: number, current: () => boolean) {
+    if (!this.bridge.workspace || !current()) return false
+    const result = await this.bridge.workspace.open({ id })
+    if (!current()) return false
+    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+    if (result.id !== id || result.deleted || result.revision < revision) return false
+    const document = await this.parse(result.documentJson)
+    if (!current() || result.revision < (this.workspaceHeads.get(id) ?? 0)) return false
+    return this.adoptWorkspace(document, result, true)
+  }
+  async refreshLocalHead(id: string, revision: number) {
+    if (id !== this.currentDocument.id || revision <= (this.workspaceHeads.get(id) ?? 0)) return false
+    const current = this.currentCanvas(), epoch = pendingOperationEpoch(this.editor)
+    return this.readWorkspaceHead(id, revision, () => current() && !this.dirty &&
+      this.operation === 'idle' && pendingOperationEpoch(this.editor) === epoch)
+  }
+  private leaseVersion = 0
+  get workspaceLeaseVersion() { return this.leaseVersion }
   noteWorkspaceLease(writable: boolean) {
     if (this.disposed || this.portableFile) return
+    this.leaseVersion++
     this.workspaceWritable = writable
     if (!writable) {
       this.workspaceWriteBlocked = true
@@ -863,6 +840,7 @@ export class DesktopSession {
     }
     this.publish()
   }
+  private fileAccessVersion = 0
   noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean; missing?: boolean }) {
     if (access.sourceKind && access.sourceKind !== 'portable') return // large/native source events never belong to an unrelated .fd editor
     if (!access.handle) return
@@ -880,6 +858,7 @@ export class DesktopSession {
       }
     }
     if (!matchedCurrent) return
+    this.fileAccessVersion++
     if (access.missing !== undefined) this.fileMissing = !!access.missing; if (access.changed && !access.missing) this.externalChange = true
     if (access.readonly !== undefined || access.externalLock !== undefined) {
       this.fileReadonly = !!nextReadonlyMessage
@@ -889,43 +868,60 @@ export class DesktopSession {
   }
   async claimWorkspaceWrite() {
     const claim = this.bridge.live?.claimWrite
-    if (!claim || this.disposed) return false
-    const result = await claim({ documentId: this.currentDocument.id })
+    if (!claim || this.disposed || this.portableFile || this.closeSnapshot !== undefined) return false
+    const documentId = this.currentDocument.id, session = this.editor.sessionGeneration, lease = ++this.leaseVersion
+    const result = await claim({ documentId })
+    if (this.disposed || this.portableFile || this.closeSnapshot !== undefined || lease !== this.leaseVersion ||
+        this.editor.sessionGeneration !== session || this.currentDocument.id !== documentId) return false
     if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
-    this.workspaceWritable = true
-    this.workspaceWriteBlocked = false
-    this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
-    this.publish()
-    return true
+    this.noteWorkspaceLease(result.writable === true)
+    return result.writable === true
+  }
+  private reloadCurrent(reason: 'revert' | 'reloadWorkspace', read: (current: () => boolean, begin: () => OpeningProgress | undefined) => Promise<boolean>) {
+    // Capture before the file gate waits for recovery. Neither a dialog nor a
+    // host read authorizes replacing edits that arrived while it was pending.
+    const current = this.currentCanvas()
+    return this.runOpening('open', async begin => {
+      if (!current()) return false
+      if (this.dirty || (reason === 'revert' && this.sourceDirty)) {
+        if (await this.promptLeave(reason, this.currentDocument.name) !== 'discard' || !current()) return false
+      }
+      return read(current, begin)
+    })
   }
   async reloadWorkspaceHead() {
-    if (!this.bridge.workspace || this.disposed) return false
-    const result = await this.bridge.workspace.open({ id: this.currentDocument.id })
-    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
-    const document = await this.parse(result.documentJson)
-    return this.adoptWorkspace(document, result, true)
+    if (!this.bridge.workspace || this.portableFile) return false
+    const id = this.currentDocument.id
+    return this.reloadCurrent('reloadWorkspace', current => this.readWorkspaceHead(id, this.workspaceHeads.get(id) ?? 0, current))
   }
   async reloadOpenFile() {
     const reload = this.bridge.reloadDocument
     const id = this.currentDocument.id
     const handle = this.handle ?? this.sourceBindings.get(id)?.handle
     if (!reload || !handle || this.disposed) return false
-    return this.runOpening('open', async begin => {
-      const progress = begin()
+    return this.reloadCurrent('revert', async (current, begin) => {
+      const progress = begin(), access = this.fileAccessVersion
       const result = await reload({ handle })
+      if (!current() || access !== this.fileAccessVersion) return false
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+      if (result.handle !== handle) return false
       const prepared = await this.parse(result.documentJson)
+      if (!current() || access !== this.fileAccessVersion) return false
       const restored = this.sourceBindings.has(id) && prepared.id !== id
         ? prepareDocument({ ...prepared.snapshot(), id })
         : prepared
       const readonlyMessage = sourceReadonlyMessage(result.readonly, result.externalLock)
       this.openingPortable = !this.bridge.source
       this.openingReadonly = readonlyMessage
-      this.externalChangedDocuments.delete(id); this.sourceMissing.delete(id); this.externalChange = false; this.sourceChanged = false; this.fileMissing = false
-      const loaded = this.load(restored, !this.bridge.source || !this.supportsWorkspace, result.handle, result.displayName)
-      this.openingPortable = false
-      this.openingReadonly = undefined
-      if (!loaded) return false
+      try {
+        if (!this.load(restored, !this.bridge.source || !this.supportsWorkspace, handle, result.displayName)) return false
+      } finally {
+        this.openingPortable = false
+        this.openingReadonly = undefined
+      }
+      this.externalChangedDocuments.delete(id)
+      this.sourceMissing.delete(id)
+      this.fileMissing = false
       progress?.adopted()
       if (this.bridge.source) {
         const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding

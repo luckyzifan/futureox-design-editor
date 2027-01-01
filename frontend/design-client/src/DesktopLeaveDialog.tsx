@@ -4,6 +4,19 @@ import type { LeaveDecision, LeaveReason } from './desktop-session'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { historyRestoreDialogText, leaveBody, useProfessionalDialogText } from './professional-dialog-messages'
 
+const workspaceReload = {
+  en: {
+    title: 'Reload from the local library?',
+    body: (name: string) => `Reloading “${name}” from the local library will discard your unsaved changes.`,
+    action: 'Reload',
+  },
+  'zh-CN': {
+    title: '从本机文档库重新加载？',
+    body: (name: string) => `将放弃对「${name}」尚未保存的修改，重新加载本机文档库中的版本。`,
+    action: '重新加载',
+  },
+}
+
 export function DesktopLeaveDialog({ name, reason, targetRevision, historyRestoreRevision, revision, onDecision }: {
   name: string
   reason: LeaveReason
@@ -16,7 +29,8 @@ export function DesktopLeaveDialog({ name, reason, targetRevision, historyRestor
   const backdrop = useRef<HTMLDivElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   useModalOwnership(backdrop, cancel)
-  const reverting = reason === 'revert'
+  const reloadText = reason === 'reloadWorkspace' ? workspaceReload[locale] : null
+  const reverting = reason === 'revert' || !!reloadText
   const restoreRevision = targetRevision ?? historyRestoreRevision ?? revision
   const restoresHistory = reason === 'history' || restoreRevision !== undefined
   const historyText = restoresHistory ? historyRestoreDialogText(name, restoreRevision, locale) : null
@@ -35,8 +49,8 @@ export function DesktopLeaveDialog({ name, reason, targetRevision, historyRestor
     }}>
     <section className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true" aria-labelledby="desktop-unsaved-title" tabIndex={-1}
       onKeyDown={(event) => modalKeyDown(event, () => onDecision('cancel'))}>
-      <h2 id="desktop-unsaved-title">{historyText ? historyText.title : tr(reverting ? '恢复到上次保存？' : '保存当前设计的修改？')}</h2>
-      <p>{historyText ? historyText.body : leaveBody(name, reason, locale)}</p>
+      <h2 id="desktop-unsaved-title">{historyText?.title ?? reloadText?.title ?? tr(reverting ? '恢复到上次保存？' : '保存当前设计的修改？')}</h2>
+      <p>{historyText?.body ?? reloadText?.body(name) ?? leaveBody(name, reason, locale)}</p>
       <div className="remote-actions">
         <button type="button" ref={cancel} onClick={() => onDecision('cancel')}>{historyText ? historyText.cancel : tr('取消')}</button>
         {historyText ? <>
@@ -45,7 +59,7 @@ export function DesktopLeaveDialog({ name, reason, targetRevision, historyRestor
         </> : <>
           {!reverting && <button type="button" onClick={() => onDecision('discard')}>{tr('不保存')}</button>}
           <button type="button" className={reverting ? 'danger' : 'primary'} data-destructive={reverting || undefined}
-            onClick={() => onDecision(reverting ? 'discard' : 'save')}>{tr(reverting ? '恢复' : '保存')}</button>
+            onClick={() => onDecision(reverting ? 'discard' : 'save')}>{reloadText?.action ?? tr(reverting ? '恢复' : '保存')}</button>
         </>}
       </div>
     </section>

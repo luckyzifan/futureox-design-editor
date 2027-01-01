@@ -37,6 +37,11 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       lastDocId = editor.state.doc.id,
       lastPageId = editor.state.page
     const tick = async () => {
+      // Editor.state can mutate in place, including an A -> B -> A reopen.
+      const id = editor.state.doc.id, generation = editor.sessionGeneration
+      let lease = session.workspaceLeaseVersion
+      const current = () => !stopped && editor.state.doc.id === id &&
+        editor.sessionGeneration === generation && session.workspaceLeaseVersion === lease
       try {
         const s = editor.state,
           canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]'),
@@ -65,7 +70,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
           selection: [],
           viewHash,
         })
-        if (stopped) return
+        if (!current()) return
         if (result.status !== 'ok') {
           const failure = Object.assign(
             new Error(result.status === 'cancelled' ? '本机联动已取消' : result.message),
@@ -75,10 +80,12 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         }
         viewHash = result.viewHash
         if (result.documents) heads = result.documents
-        if (editor.state.doc.id !== s.doc.id) return
         const peerCount = Array.isArray(result.peers) ? result.peers.length : 0
         setWindowCount(peerCount + 1)
-        if (typeof result.writable === 'boolean') session.noteWorkspaceLease(result.writable)
+        if (typeof result.writable === 'boolean') {
+          session.noteWorkspaceLease(result.writable)
+          lease = session.workspaceLeaseVersion
+        }
         setMultiWindowActive(peerCount > 0)
         setError('')
         consecutiveFailures = 0
@@ -87,7 +94,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
       } catch (e) {
-        if (!stopped) {
+        if (current()) {
           consecutiveFailures = Math.min(consecutiveFailures + 1, 8)
           const code = typeof (e as { code?: unknown } | null)?.code === 'string'
             ? (e as { code: string }).code : ''

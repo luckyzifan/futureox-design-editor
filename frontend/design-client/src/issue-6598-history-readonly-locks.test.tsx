@@ -129,7 +129,7 @@ function createSessionFixture() {
     duplicateRevision,
   } as unknown as WorkspaceBridge
 
-  const claimWrite = vi.fn(async () => ok)
+  const claimWrite = vi.fn(async () => ({ ...ok, writable: true }))
   const bridge = {
     version: 1,
     renderPolicy: { cpuOnly: true },

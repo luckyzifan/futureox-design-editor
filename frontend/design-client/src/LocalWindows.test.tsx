@@ -197,3 +197,37 @@ test('#5975 new-window control disables itself in peer windows and forwards the 
   await act(async () => { childPrimary.click(); await Promise.resolve() })
   expect(openWindow).not.toHaveBeenCalled()
 })
+
+test.each(['reopened', 'lease changed', 'unchanged'])('#3226 local window observation belongs to its original editor and lease (%s)', async mode => {
+  let finish!: () => void
+  const wait = new Promise<void>(resolve => { finish = resolve })
+  const id = editor.state.doc.id
+  const observe = vi.fn(async () => {
+    await wait
+    return { status: 'ok', viewHash: 'old', peers: [], writable: true, documents: [{ id, revision: 2 }] }
+  })
+  ;(window as unknown as { coreDesktop?: DesktopBridge }).coreDesktop = {
+    version: 1,
+    live: { initial: vi.fn(), observe, openWindow: vi.fn() },
+  } as unknown as DesktopBridge
+  const session = {
+    status: { busy: false },
+    workspaceLeaseVersion: 1,
+    noteWorkspaceLease: vi.fn(),
+    refreshLocalHead: vi.fn(async () => false),
+  }
+  await act(async () => { root.render(<Harness editorInstance={editor} session={session as unknown as DesktopSession} />) })
+  expect(observe).toHaveBeenCalledOnce()
+  await act(async () => {
+    if (mode === 'reopened') expect(editor.load({ ...editor.state.doc, name: 'Reopened' })).toBe(true)
+    if (mode === 'lease changed') session.workspaceLeaseVersion++
+    finish()
+  })
+  if (mode === 'unchanged') {
+    expect(session.noteWorkspaceLease).toHaveBeenCalledExactlyOnceWith(true)
+    expect(session.refreshLocalHead).toHaveBeenCalledExactlyOnceWith(id, 2)
+  } else {
+    expect(session.noteWorkspaceLease).not.toHaveBeenCalled()
+    expect(session.refreshLocalHead).not.toHaveBeenCalled()
+  }
+})

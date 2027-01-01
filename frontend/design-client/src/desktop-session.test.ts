@@ -1015,3 +1015,197 @@ test('an adopted canvas accepts edits before its first recovery write completes'
     expect(f.editor.canUndo).toBe(true)
   } finally { receipt.resolve(ok); await opening }
 })
+
+describe('#3226 explicit reload and local write ownership', () => {
+  const opened = (doc: DesignDocument, revision = 2) => ({
+    ...ok, id: doc.id, name: doc.name, revision, hash: 'test', updatedAt: 10, deleted: false,
+    documentJson: JSON.stringify(doc),
+  })
+
+  async function ready(kind: 'disk' | 'workspace') {
+    const f = fixture('discard', blank('Current'))
+    if (kind === 'disk') {
+      await f.session.start()
+      f.bridge.openDocument.mockResolvedValueOnce(f.opening('Current'))
+      expect(await f.session.open()).toBe(true)
+    } else {
+      const saved = opened(f.editor.authoredDocument, 1)
+      Object.assign(f.bridge, {
+        workspace: { open: async () => saved },
+        live: { initial: async () => ({ ...ok, documentId: saved.id }) },
+      })
+      await f.session.start()
+      expect(f.session.status.revision).toBe(1)
+    }
+    f.confirm.mockClear()
+    const doc = { ...f.editor.authoredDocument, name: 'Replacement' }
+    const reply = kind === 'disk' ? { ...savedFile, documentJson: JSON.stringify(doc) } : opened(doc)
+    const read = vi.fn(async (): Promise<typeof reply | typeof cancelled> => reply)
+    if (kind === 'disk') {
+      Object.assign(f.bridge, { reloadDocument: read })
+      f.session.noteFileAccess({ handle: savedFile.handle, changed: true })
+      expect(f.session.status.externalChange).toBe(true)
+    } else Object.assign(f.bridge, { workspace: { open: read } })
+    const reload = () => kind === 'disk' ? f.session.reloadOpenFile() : f.session.reloadWorkspaceHead()
+    return { ...f, read, reply, reload }
+  }
+
+  for (const kind of ['workspace', 'disk'] as const) {
+    test(`${kind} reload keeps an unsaved edit and undo history when discard is cancelled`, async () => {
+      const f = await ready(kind)
+      f.edit('Unsaved')
+      f.confirm.mockResolvedValueOnce('cancel')
+      expect(await f.reload()).toBe(false)
+      expect(f.confirm).toHaveBeenCalledExactlyOnceWith(kind === 'disk' ? 'revert' : 'reloadWorkspace')
+      expect(f.read).not.toHaveBeenCalled()
+      expect(f.editor.authoredDocument.name).toBe('Unsaved')
+      expect(f.session.dirty).toBe(true)
+      expect(f.editor.canUndo).toBe(true)
+      expect(f.session.status.externalChange).toBe(kind === 'disk')
+      expect(await f.reload()).toBe(true)
+      expect(f.read).toHaveBeenCalledOnce()
+      expect(f.editor.authoredDocument.name).toBe('Replacement')
+      expect(f.session.status.externalChange).toBe(false)
+      expect(f.session.dirty).toBe(false)
+    })
+
+    test.each(['read', 'decode'])(`${kind} reload cannot overwrite an edit during %s`, async phase => {
+      const f = await ready(kind)
+      const wait = deferred<void>(), entered = deferred<void>()
+      const suspend = async () => { entered.resolve(); await wait.promise }
+      if (phase === 'read') f.read.mockImplementationOnce(async () => { await suspend(); return f.reply })
+      else Object.assign(f.bridge, { documentCodec: {
+        encode: async (doc: DesignDocument) => JSON.stringify(doc),
+        decode: async (json: string) => { await suspend(); return JSON.parse(json) },
+      } })
+      const reload = f.reload()
+      await entered.promise
+      f.edit('Edited during reload')
+      wait.resolve()
+      expect(await reload).toBe(false)
+      expect(f.editor.authoredDocument.name).toBe('Edited during reload')
+      expect(f.session.status).toMatchObject({ dirty: true, busy: false, externalChange: kind === 'disk' })
+      expect(f.editor.canUndo).toBe(true)
+    })
+  }
+
+  test.each(['workspace', 'disk'] as const)('the %s confirmation cannot discard a later edit', async kind => {
+    const f = await ready(kind)
+    f.edit('Before confirmation')
+    const wait = deferred<LeaveDecision>()
+    f.confirm.mockReturnValueOnce(wait.promise)
+    const reload = f.reload()
+    await turn()
+    expect(f.confirm).toHaveBeenCalledOnce()
+    f.edit('After confirmation opened')
+    wait.resolve('discard')
+    expect(await reload).toBe(false)
+    expect(f.read).not.toHaveBeenCalled()
+    expect(f.editor.authoredDocument.name).toBe('After confirmation opened')
+  })
+
+  test('a new draft arriving during workspace reload is never discarded or committed', async () => {
+    const f = await ready('workspace')
+    const wait = deferred<void>()
+    f.read.mockImplementationOnce(async () => { await wait.promise; return f.reply })
+    const reload = f.reload()
+    await turn()
+    expect(f.read).toHaveBeenCalledOnce()
+    const commit = vi.fn(() => true)
+    const unregister = registerPendingEdit(f.editor, { dirty: () => true, commit })
+    try {
+      wait.resolve()
+      expect(await reload).toBe(false)
+      expect(commit).not.toHaveBeenCalled()
+      expect(f.editor.authoredDocument.name).toBe('Current')
+      expect(f.session.dirty).toBe(true)
+    } finally { unregister() }
+  })
+
+  test('a background workspace refresh cannot replace a newer explicit reload, even if it was cancelled', async () => {
+    const f = await ready('workspace')
+    const wait = deferred<void>()
+    f.read.mockImplementationOnce(async () => { await wait.promise; return f.reply })
+    const refresh = f.session.refreshLocalHead(f.editor.state.doc.id, 2)
+    expect(f.read).toHaveBeenCalledOnce()
+    f.read.mockResolvedValueOnce(cancelled)
+    expect(await f.reload()).toBe(false)
+    wait.resolve()
+    expect(await refresh).toBe(false)
+    expect(f.editor.authoredDocument.name).toBe('Current')
+    expect(f.session.status.revision).toBe(1)
+  })
+
+  test('a newer disk change during reload stays visible and blocks in-place saving', async () => {
+    const f = await ready('disk')
+    f.read.mockImplementationOnce(async () => {
+      f.session.noteFileAccess({ handle: savedFile.handle, changed: true })
+      return f.reply
+    })
+    expect(await f.reload()).toBe(false)
+    expect(f.session.status.externalChange).toBe(true)
+    expect(f.editor.authoredDocument.name).toBe('Current')
+    expect(await f.session.save()).toBe(false)
+    expect(f.bridge.saveDocument).not.toHaveBeenCalled()
+  })
+
+  test('workspace reload rejects a second request and a different workspace response', async () => {
+    const f = await ready('workspace')
+    const wait = deferred<void>(), entered = deferred<void>()
+    f.read.mockImplementationOnce(async () => { entered.resolve(); await wait.promise; return opened(blank('Wrong')) })
+    const reload = f.reload()
+    await entered.promise
+    const second = f.reload()
+    wait.resolve()
+    expect(await Promise.all([reload, second])).toEqual([false, false])
+    expect(f.read).toHaveBeenCalledOnce()
+    expect(f.editor.authoredDocument.name).toBe('Current')
+    expect(f.session.status.busy).toBe(false)
+  })
+
+  test('a failed disk adoption keeps the external change banner and save protection', async () => {
+    const f = await ready('disk')
+    const load = vi.spyOn(f.editor, 'load').mockReturnValueOnce(false)
+    try {
+      expect(await f.reload()).toBe(false)
+      expect(f.session.status.externalChange).toBe(true)
+      expect(f.editor.authoredDocument.name).toBe('Current')
+      expect(await f.session.save()).toBe(false)
+      expect(f.bridge.saveDocument).not.toHaveBeenCalled()
+    } finally { load.mockRestore() }
+  })
+
+  test.each([false, undefined, 'true'])('claim requires an explicit writable grant, received %s', async writable => {
+    const f = fixture()
+    await f.session.start()
+    Object.assign(f.bridge, { live: { claimWrite: async () => ({ ...ok, writable }) } })
+    f.session.noteWorkspaceLease(false)
+    expect(await f.session.claimWorkspaceWrite()).toBe(false)
+    expect(f.session.status.workspaceObserver).toBe(true)
+    expect(f.editor.readOnly).toBe(true)
+  })
+
+  test.each(['different document', 'reopened document', 'newer lease', 'disposed'])(
+    'a delayed grant cannot remove the current read-only restriction after %s', async mode => {
+      const f = fixture()
+      await f.session.start()
+      const wait = deferred<void>()
+      const claimWrite = vi.fn(async () => { await wait.promise; return { ...ok, writable: true } })
+      Object.assign(f.bridge, { live: { claimWrite } })
+      f.session.noteWorkspaceLease(false)
+      const doc = f.editor.authoredDocument
+      const claim = f.session.claimWorkspaceWrite()
+      expect(claimWrite).toHaveBeenCalledExactlyOnceWith({ documentId: doc.id })
+      if (mode === 'different document' || mode === 'reopened document') {
+        const next = mode === 'different document' ? blank('New') : { ...doc, name: 'Reopened' }
+        expect(await f.session.replace(next)).toBe(true)
+      }
+      if (mode === 'disposed') f.session.dispose()
+      else f.session.noteWorkspaceLease(false)
+      wait.resolve()
+      expect(await claim).toBe(false)
+      expect(f.session.status.workspaceObserver).toBe(true)
+      if (mode !== 'disposed') expect(f.editor.readOnly).toBe(true)
+    },
+  )
+})

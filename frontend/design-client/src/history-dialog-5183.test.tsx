@@ -229,3 +229,22 @@ test('#5183 dirty history restore uses a dedicated confirmation naming the targe
   expect(dialog.querySelector('h2')?.textContent).toBe('恢复到上次保存？')
   expect([...dialog.querySelectorAll('button')].map(button => button.textContent)).toEqual(['取消', '恢复'])
 })
+
+test.each(['zh-CN', 'en'] as const)('#3226 workspace reload names the local library and requires explicit discard (%s)', async locale => {
+  const decide = vi.fn()
+  interfacePreference.set({ locale })
+  await act(async () => {
+    root!.render(<DesktopLeaveDialog name="Test design" reason="reloadWorkspace" onDecision={decide} />)
+  })
+  const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+  expect(dialog.textContent).toContain('Test design')
+  expect(dialog.textContent).toContain(locale === 'en' ? 'local library' : '本机文档库')
+  const buttons = [...dialog.querySelectorAll('button')]
+  expect(buttons).toHaveLength(2)
+  expect(document.activeElement).toBe(buttons[0])
+  expect(buttons[1].dataset.destructive).toBe('true')
+  await act(async () => buttons[0].click())
+  expect(decide).toHaveBeenLastCalledWith('cancel')
+  await act(async () => buttons[1].click())
+  expect(decide).toHaveBeenLastCalledWith('discard')
+})

@@ -9,7 +9,7 @@ import type { DesktopBridge, WorkspaceBridge } from './desktop'
 
 const cleanup: (() => unknown | Promise<unknown>)[] = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
-test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('real Editor and SQLite persist full property undo after a held native read rejects autosave as BUSY', async () => {
+async function testWorkspace() {
   const { Sidecar } = await import(new URL('../../design-desktop/src/sidecar.mjs', import.meta.url).href)
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'futureox-undo-autosave-')))
   cleanup.push(() => rm(directory, { recursive: true, force: true }))
@@ -26,6 +26,11 @@ test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('real Editor and SQLite p
       return { status: error.code === 'WORKSPACE_CONFLICT' ? 'conflict' as const : 'error' as const, code: error.code, message: error.message }
     }
   }
+  return { Sidecar, sidecar, request, directory }
+}
+
+test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('real Editor and SQLite persist full property undo after a held native read rejects autosave as BUSY', async () => {
+  const { Sidecar, sidecar, request, directory } = await testWorkspace()
   // Model main.mjs's existing exclusive host gate around a real native read.
   // Editor/history and all admitted commits/reads use real WASM and SQLite.
   let holdRead = false, nativeReadBusy = false, releaseRead!: () => void
@@ -83,4 +88,70 @@ test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('real Editor and SQLite p
   const durable = await reopened.request('workspace.open', { id: doc.id })
   expect(JSON.stringify(durable.document)).toBe(original.documentJson)
   expect(durable.revision).toBe(3)
+}, 20_000)
+
+test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('#3226 SQLite takeover delayed across a newer write lease cannot unlock the editor', async () => {
+  const { request } = await testWorkspace()
+  const doc = blank('Saved document')
+  const first = crypto.randomUUID(), second = crypto.randomUUID()
+  const observe = (id: string) => request('workspace.observe', {
+    control: { messageType: 'subscribe', view_name: 'workspace', view_hash: '' },
+    presence: { id, name: 'Local window', documentId: doc.id, pageId: doc.pages[0].id, view: [0, 0, 1], cursor: null, selection: [] },
+  })
+  const claim = (id: string) => request('workspace.claimWrite', { documentId: doc.id, id })
+  expect(await request('workspace.commit', { document: doc, expectedRevision: null, mutationId: crypto.randomUUID() }))
+    .toMatchObject({ status: 'ok', revision: 1 })
+  expect(await observe(first)).toMatchObject({ writable: true })
+  expect(await observe(second)).toMatchObject({ writable: false })
+
+  // Only delay delivery to the second window. Both grants come from SQLite.
+  let release!: () => void, granted!: () => void
+  const delivery = new Promise<void>(resolve => { release = resolve })
+  const received = new Promise<void>(resolve => { granted = resolve })
+  cleanup.push(() => release())
+  const bridge = {
+    version: 1,
+    live: {
+      initial: async () => ({ status: 'ok', documentId: doc.id }),
+      claimWrite: async () => {
+        const result = await claim(second)
+        granted()
+        await delivery
+        return result
+      },
+    },
+    workspace: {
+      open: (params: { id: string }) => request('workspace.open', params),
+      commit: (params: Parameters<WorkspaceBridge['commit']>[0]) => request('workspace.commit', {
+        document: JSON.parse(params.documentJson), expectedRevision: params.expectedRevision,
+        mutationId: params.mutationId, sessionId: second,
+      }),
+    },
+    writeRecovery: async () => ({ status: 'ok' }), clearRecovery: async () => ({ status: 'ok' }), setDirty: async () => {},
+  } as unknown as DesktopBridge
+  const editor = new Editor(blank())
+  cleanup.push(() => editor.dispose())
+  const session = new DesktopSession(bridge, editor, async () => 'cancel')
+  cleanup.push(() => session.dispose())
+  await session.start()
+  expect(editor.state.doc.id).toBe(doc.id)
+  session.noteWorkspaceLease(false)
+  const pending = session.claimWorkspaceWrite()
+  await received
+  expect(await observe(second)).toMatchObject({ writable: true })
+  expect(await claim(first)).toMatchObject({ writable: true })
+  const newer = await observe(second)
+  expect(newer.writable).toBe(false)
+  session.noteWorkspaceLease(newer.writable)
+  release()
+  expect(await pending).toBe(false)
+  expect(editor.readOnly).toBe(true)
+  expect(await session.save()).toBe(false)
+  expect(await session.reloadWorkspaceHead()).toBe(true)
+  expect(editor.readOnly).toBe(true)
+  expect(await session.claimWorkspaceWrite()).toBe(true)
+  expect(editor.readOnly).toBe(false)
+  editor.change('Rename', draft => { draft.name = 'After takeover' })
+  expect(await session.save()).toBe(true)
+  expect(await request('workspace.open', { id: doc.id })).toMatchObject({ name: 'After takeover', revision: 2 })
 }, 20_000)

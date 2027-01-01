@@ -1,5 +1,5 @@
 import { pinDocumentCapacity } from './document-capacity'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { DesktopSession } from './desktop-session'
@@ -9,6 +9,9 @@ import type { DesktopBridge } from './desktop'
 import { prepareDocumentJson, takePreparedDocument } from './prepared-document'
 import { admitDocumentJsonSync, consumeDocumentJsonSyntaxFailure } from './document-admission'
 import * as picking from './kernel/picking'
+// DesktopSession dependencies can read the process budget on import.
+vi.hoisted(() => vi.stubEnv('CORE_DOCUMENT_MEMORY_BYTES', String(8 * 1024 * 1024)))
+afterAll(() => vi.unstubAllEnvs())
 // Exercise the real admission boundary with an input V8 can always represent.
 const capacity = pinDocumentCapacity(8 * 1024 * 1024, 'test-host')
 const sessions: DesktopSession[] = []
