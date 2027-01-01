@@ -310,7 +310,10 @@ export function receivePrepared(
     remainingRasterBytes = wire.length - units
   } else if (!validatedJson || typeof validatedJson !== 'string') throw invalid()
   const containers = document.designSystem?.sketchContainers
-  const shared = stream.sketchImages && (stream.inlineImages || rasterCount) ? sketchImageBlocks()
+  // A native FD may mix inline paints and raster references without a
+  // Sketch archive. Compare raster credits against those same paint blocks.
+  const shareText = [stream.sketchImages, stream.inlineImages, rasterCount].filter(Boolean).length >= 2
+  const shared = shareText ? sketchImageBlocks()
     : !text && rasterCount && containers?.sketchAssetImageBytes ? sketchImageBlocks(containers.sketchAssetImageBytes) : undefined
   const sketch = stream.sketchImages === undefined ? undefined : sketchImageReader(
     stream.sketchImages, containers?.sketchAssetImageBytes, text, targetBytes, previousTable(lastSketchImages), shared,
@@ -443,8 +446,14 @@ export function receivePrepared(
         else detachStandaloneBuffer(bytes)
         if (at ? !/^[A-Za-z0-9+/=]+$/.test(piece) : !isEmbeddedRasterUri(piece)) throw invalid()
         let uri = piece, read = partial?.read
-        if (prefix !== undefined) uri = prefix.length === length ? prefix : prefix + (read?.(piece, at) ?? piece)
-        else {
+        if (prefix !== undefined) {
+          const match = read?.(piece, at)
+          // A complete local match already includes the MIME prefix. Keep
+          // verified partial credits on a miss, including a changed last byte.
+          if (prefix.length === length) uri = prefix
+          else if (match !== undefined && next === length) uri = match
+          else uri = prefix + (match ?? piece)
+        } else {
           // Comparing the old URI can flatten a whole multi-block image.
           // Prefer verified slices already owned by the opening document.
           read = shared && rasterReader(shared, length, piece)

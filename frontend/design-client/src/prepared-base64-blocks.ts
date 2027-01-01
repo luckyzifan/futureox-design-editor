@@ -107,12 +107,15 @@ export function base64Blocks(initial?: Iterable<string>) {
         if (!block.startsWith(piece.slice(at, at + count), offset)) return miss(last)
         // Every verified slice belongs to the current document. Reuse it
         // immediately so a late edit never requires copying the prefix.
-        if (mode === 'raster') credit += block.slice(offset, offset + count)
+        if (mode === 'raster' && !last) credit += block.slice(offset, offset + count)
         at += count
         offset += count
         if (offset === block.length) { index++; offset = 0 }
       }
-      if (mode === 'raster') return credit
+      // Intermediate raster credits may reuse a prefix even on a later
+      // miss. On the last credit return the entire verified URI, so reading
+      // the paint and its raster cannot flatten two copies of the same rope.
+      if (mode === 'raster' && !last) return credit
       if (!last || index !== sample.length || offset) return
       return payloadString(sample, header)
     }

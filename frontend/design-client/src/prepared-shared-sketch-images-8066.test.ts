@@ -157,6 +157,61 @@ test.each([inlineSize, rasterSize])(
   },
 )
 
+test.each([3, 72])('#8067 an FD with %i paints and matching raster references needs no Sketch archive to share their bytes', async count => {
+  const size = 18 * 1024 * 1024 / count
+  const id = (i: number) => ref.slice(0, -2) + String(i + 1).padStart(2, '0')
+  const uri = (i: number) => prefix + 'A'.repeat(8192) + String(i).padStart(4, '0').repeat((size - 8192) / 4)
+  const open = async () => {
+    const document = blank('内嵌与引用')
+    const assets: Record<string, string> = {}
+    const row = node('rectangle')
+    row.id = 'photo'
+    row.fills = []
+    for (let i = 0; i < count; i++) {
+      const image = uri(i)
+      assets[id(i)] = image
+      row.fills.push({ ...paint('#ffffff', 'image'), image }, { ...paint('#ffffff', 'image'), image: id(i) })
+    }
+    // Include a same-size edit in the final credit and a MIME-only change.
+    assets[id(count)] = uri(0).slice(0, -1) + 'B'
+    assets[id(count + 1)] = uri(1).replace('image/png', 'image/gif')
+    document.designSystem = { ...emptySystem(), rasterAssets: assets }
+    document.nodes[row.id] = row
+    document.pages[0].children.push(row.id)
+    const validatedJson = JSON.stringify(document)
+    const { header, stream } = send({ document, validatedJson })
+    try {
+      expect(stream.sketchImages).toBeUndefined()
+      expect(stream.inlineImages).toHaveLength(count)
+      expect(stream.rasterCount).toBe(count + 2)
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      expect(header.validatedJson === validatedJson).toBe(true)
+      return header.document
+    } finally { stream.port.close() }
+  }
+
+  const heap = heapSampler()
+  const start = await heap()
+  const result = await open()
+  const initial = await heap()
+  const assets = result.designSystem!.rasterAssets!
+  const fills = result.nodes.photo.fills
+  for (let i = 0; i < count; i++) {
+    expect(fills[2 * i].image === uri(i)).toBe(true)
+    expect(fills[2 * i + 1].image).toBe(id(i))
+    expect(assets[id(i)] === uri(i)).toBe(true)
+  }
+  expect(assets[id(count)] === uri(0).slice(0, -1) + 'B').toBe(true)
+  expect(assets[id(count + 1)] === uri(1).replace('image/png', 'image/gif')).toBe(true)
+  // Full reads can flatten both ropes. Keep the graph alive and check the
+  // footprint both before and after a consumer has inspected every URI.
+  const inspected = await heap()
+  expect(Object.keys(result.designSystem!.rasterAssets!)).toHaveLength(count + 2)
+  const budget = size * (count + 2) + 4 * 1024 * 1024
+  expect.soft(initial - start).toBeLessThan(budget)
+  expect(inspected - start).toBeLessThan(budget)
+})
+
 const groups = [3, 72].flatMap(count => [false, true].map(equal => ({ count, equal })))
 test.each(groups)('#8067 after tab close the current FD owns $count images (equal lengths: $equal)', async ({ count, equal }) => {
   // Cross the streaming threshold with members below the prior-archive
