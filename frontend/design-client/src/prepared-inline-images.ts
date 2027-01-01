@@ -1,10 +1,11 @@
+import { styleImageTargets } from './prepared-style-images'
 import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
 import { sketchImageBlocks, type SketchImageBlocks } from './prepared-sketch-images'
 import { DIRECT_IMAGE_UNITS, ROW_MEDIA_BYTES } from './document-text-transfer'
 import type { DesignDocument, DesignNode, Paint } from './model'
 
 type Field = 'fills' | 'strokes'
-export type InlineImage = { row: number; override?: number; field: Field; index: number; start: number; length: number }
+export type InlineImage = { style?: true; row: number; override?: number; field: Field; index: number; start: number; length: number }
 const prefix = '"image":"'
 const marker = prefix + 'data:image/'
 // Two images above half the row budget can never share a batch. On a
@@ -177,26 +178,29 @@ const invalid = () => new Error('文档准备分批图片无效')
 export function inlineImageReader(
   slots: InlineImage[], length: number, count: number, fragment: number,
   prior?: (ordinal: number, hint: number) => string | undefined, archiveUnits = 0, shared?: SketchImageBlocks,
+  styles?: NonNullable<DesignDocument['designSystem']>['styles'],
 ) {
   if (!Number.isSafeInteger(length) || !Array.isArray(slots) || !slots.length || slots.length > length / collectionFloor) throw invalid()
   const lengths: number[] = []
   let end = 0
   let previous: InlineImage | undefined
   for (const slot of slots) {
-    if (!slot || Object.keys(slot).length !== (slot.override === undefined ? 5 : 6) ||
+    if (!slot || Object.keys(slot).length !== (slot.override === undefined && !slot.style ? 5 : 6) ||
+        (slot.style !== undefined && (slot.style !== true || slot.override !== undefined || slot.length <= ROW_MEDIA_BYTES)) ||
         (slot.override !== undefined && (!Number.isSafeInteger(slot.override) || slot.override < 0)) ||
-        !Number.isSafeInteger(slot.row) || slot.row < 0 || slot.row >= count ||
+        !Number.isSafeInteger(slot.row) || slot.row < 0 || (!slot.style && slot.row >= count) ||
         (slot.field !== 'fills' && slot.field !== 'strokes') || !Number.isSafeInteger(slot.index) || slot.index < 0 ||
         !Number.isSafeInteger(slot.start) || slot.start <= end ||
         !Number.isSafeInteger(slot.length) || slot.length <= collectionFloor || slot.start + slot.length >= length) throw invalid()
+    lengths.push(slot.start - end, slot.length)
+    end = slot.start + slot.length
+    if (slot.style) continue
     if (previous && slot.row < previous.row) throw invalid()
     if (previous && slot.row === previous.row) {
       const before = previous.override ?? -1, current = slot.override ?? -1
       if (current < before || (current === before &&
           (slot.field === previous.field ? slot.index <= previous.index : slot.field === 'fills'))) throw invalid()
     }
-    lengths.push(slot.start - end, slot.length)
-    end = slot.start + slot.length
     previous = slot
   }
   // Only the checked Sketch table shares this allowance. The text reader
@@ -204,6 +208,7 @@ export function inlineImageReader(
   const smaller = collectionUnits(slots)
   if (smaller && smaller + archiveUnits <= DIRECT_IMAGE_UNITS) throw invalid()
   lengths.push(length - end)
+  const targets = styleImageTargets(slots, styles)
   const images: string[] = []
   // Repeated paints in an FD can share bytes even without a Sketch
   // archive. Keep this index local to the current transfer.
@@ -266,11 +271,16 @@ export function inlineImageReader(
       }
       parts.splice(fragment, lengths.length, json)
     },
+    publishStyles() {
+      for (const [index, paint] of targets) paint.image = images[index]
+    },
     restore(node: DesignNode, ordinal: number) {
       // Structured clone preserves own-key order. Use an ordinal within
       // this row so the transport never needs authored property paths.
       let overrides: Record<string, unknown>[] | undefined
-      while (next < slots.length && slots[next].row === ordinal) {
+      while (next < slots.length) {
+        if (slots[next].style) { next++; continue }
+        if (slots[next].row !== ordinal) break
         const { field, index, override } = slots[next]
         if (override !== undefined) overrides ??= Object.values(node.instance?.overrides ?? {})
         const entries = override === undefined ? node[field] : overrides?.[override]?.[field]

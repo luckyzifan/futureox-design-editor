@@ -1,3 +1,4 @@
+import { planStyleImages } from './prepared-style-images'
 import { planSketchImages, sketchImageBlocks, sketchImageReader, type SketchImageBlocks, type SketchImages } from './prepared-sketch-images'
 import { inlineFontReader, DIRECT_FONT_UNITS, planInlineFonts, type InlineFont } from './prepared-inline-fonts'
 import { inlineImageReader, planInlineImages, rowImageReader, type InlineImage } from './prepared-inline-images'
@@ -141,9 +142,12 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   let archiveUnits = 0
   if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
   const inlineLimit = needsText ? 0 : Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
-  const inline = !inlineLimit || rowBytes > inlineLimit
+  const paints = !inlineLimit || rowBytes > inlineLimit
     ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits) : undefined
-  const streamText = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!inline
+  const streaming = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!paints
+  const inline = streaming || residual > DIRECT_IMAGE_UNITS
+    ? planStyleImages(source, designSystem?.styles, paints, streaming) : paints
+  const streamText = streaming || !!inline
   if (direct && !streamText && assetBytes + rowBytes <= targetBytes) {
     self.postMessage(wrap(result))
     return
@@ -208,6 +212,9 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
       if (sketch && system && containers) {
         header.document.designSystem = { ...system, sketchContainers: { ...containers, sketchAssetImageBytes: {} } }
         stream.sketchImages = sketch
+      }
+      if (inline?.styles && header.document.designSystem) {
+        header.document.designSystem = { ...header.document.designSystem, styles: inline.styles }
       }
       if (fonts) {
         header.document.fonts = fonts.fonts
@@ -326,14 +333,14 @@ export function receivePrepared(
       if (!index) return
       const match = index.byHint.get(hint)
       return index.images[match !== undefined && match >= 0 ? match : ordinal]
-    }, sketch?.imageUnits, shared)
+    }, sketch?.imageUnits, shared, document.designSystem?.styles)
   } else if (stream.inlineFragment !== undefined) throw invalid()
   const fonts = stream.inlineFonts === undefined ? undefined : inlineFontReader(
     stream.inlineFonts, document.fonts, text, targetBytes, previousTable(lastFonts),
   )
   let json = wire ? wire.parts[0] : validatedJson
   const nodes: DesignDocument['nodes'] = Object.create(null)
-  const rowImages = rowImageReader(!!inline)
+  const rowImages = rowImageReader(stream.inlineImages?.some(slot => !slot.style) ?? false)
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
   const previous = rasterCount ? previousTable(lastRasters) : undefined
@@ -363,6 +370,7 @@ export function receivePrepared(
     const members = sketch?.finish()
     if (members && containers) containers.sketchAssetImageBytes = members
     if (fonts) document.fonts = fonts.finish()
+    inline?.publishStyles()
     if (wire || text) prepared.validatedJson = json
     document.nodes = Object.setPrototypeOf(nodes, Object.prototype)
     lastSketchImages = members && new WeakRef(members)
