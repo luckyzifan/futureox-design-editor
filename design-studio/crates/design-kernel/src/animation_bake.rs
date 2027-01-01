@@ -130,6 +130,41 @@ impl fmt::Display for BakeConflict {
 
 impl std::error::Error for BakeConflict {}
 
+/// Structured failure returned by [`SaBakeSession::bake`]. Validation runs
+/// eagerly before acquiring any in-flight guard or inserting into the plan
+/// cache, so malformed documents never wedge the registry or poison the cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaBakeError {
+    Conflict(BakeConflict),
+    InvalidDocument(String),
+}
+
+impl SaBakeError {
+    pub fn into_conflict(self) -> Option<BakeConflict> {
+        match self {
+            Self::Conflict(conflict) => Some(conflict),
+            Self::InvalidDocument(_) => None,
+        }
+    }
+}
+
+impl From<BakeConflict> for SaBakeError {
+    fn from(conflict: BakeConflict) -> Self {
+        Self::Conflict(conflict)
+    }
+}
+
+impl fmt::Display for SaBakeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict(conflict) => conflict.fmt(f),
+            Self::InvalidDocument(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SaBakeError {}
+
 /// Registration held while a bake is live. Dropping it releases the frame
 /// pair — the `cleanupBakedSmartAnimateTransition` counterpart — so the
 /// acquire/release pair stays symmetric even on early returns.
@@ -245,11 +280,13 @@ impl SaBakeRegistry {
     }
 }
 
-/// Cache slot identity: the frame pair being transitioned. This is our
-/// analogue of the engine's `$$SMART_TRACK_GROUP_CACHE$$:` named slot — an
-/// explicit typed tuple instead of a prefixed string key.
+/// Cache slot identity: the document identity plus the frame pair being
+/// transitioned. This is our analogue of the engine's
+/// `$$SMART_TRACK_GROUP_CACHE$$:` named slot — an explicit typed tuple instead
+/// of a prefixed string key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SaPlanCacheKey {
+    pub document_id: String,
     pub from_frame_id: String,
     pub to_frame_id: String,
 }
@@ -257,6 +294,37 @@ pub struct SaPlanCacheKey {
 impl SaPlanCacheKey {
     pub fn new(from_frame_id: impl Into<String>, to_frame_id: impl Into<String>) -> Self {
         SaPlanCacheKey {
+            document_id: String::new(),
+            from_frame_id: from_frame_id.into(),
+            to_frame_id: to_frame_id.into(),
+        }
+    }
+
+    pub fn for_document(
+        document_id: impl Into<String>,
+        from_frame_id: impl Into<String>,
+        to_frame_id: impl Into<String>,
+    ) -> Self {
+        SaPlanCacheKey {
+            document_id: document_id.into(),
+            from_frame_id: from_frame_id.into(),
+            to_frame_id: to_frame_id.into(),
+        }
+    }
+
+    pub fn for_documents(
+        old_document_id: &str,
+        new_document_id: &str,
+        from_frame_id: impl Into<String>,
+        to_frame_id: impl Into<String>,
+    ) -> Self {
+        let document_id = if old_document_id == new_document_id {
+            old_document_id.to_owned()
+        } else {
+            format!("{old_document_id}\0{new_document_id}")
+        };
+        SaPlanCacheKey {
+            document_id,
             from_frame_id: from_frame_id.into(),
             to_frame_id: to_frame_id.into(),
         }
@@ -290,6 +358,14 @@ impl SaVersionTriple {
             hi: (revision >> 32) as u32,
             flag: 0,
         }
+    }
+
+    pub const fn revision(self) -> u64 {
+        ((self.hi as u64) << 32) | (self.lo as u64)
+    }
+
+    pub const fn is_older_revision_than(self, other: Self) -> bool {
+        self.flag == other.flag && self.revision() < other.revision()
     }
 }
 
@@ -356,7 +432,9 @@ impl SaPlanCache {
                 Some(Arc::clone(&state.slots[index].plan))
             }
             Some(index) => {
-                state.slots.remove(index);
+                if !version.is_older_revision_than(state.slots[index].version) {
+                    state.slots.remove(index);
+                }
                 state.stats.misses += 1;
                 None
             }
@@ -368,11 +446,16 @@ impl SaPlanCache {
     }
 
     /// Store a baked plan for the frame pair under `version`. Re-inserting
-    /// an existing key replaces its plan and version in place (FIFO order is
-    /// preserved); a fresh key evicts the oldest insertion past capacity.
+    /// an existing key replaces its plan and version in place unless `version`
+    /// is a stale older revision than the resident slot (preventing stale
+    /// revision downgrades); a fresh key evicts the oldest insertion past
+    /// capacity.
     pub fn insert(&self, key: SaPlanCacheKey, version: SaVersionTriple, plan: Arc<PlanTree>) {
         let mut state = lock(&self.state);
         if let Some(slot) = state.slots.iter_mut().find(|slot| slot.key == key) {
+            if version.is_older_revision_than(slot.version) {
+                return;
+            }
             slot.version = version;
             slot.plan = plan;
             return;
@@ -436,15 +519,16 @@ impl SaBakeContext {
     }
 }
 
-/// Sampling state of a live session: the snapshot the plan was baked from
-/// plus the baked plan whose guard keeps the frame pair in flight.
+/// Sampling state of a live session: the validated source/destination document
+/// snapshots the plan was baked from plus the baked plan whose guard keeps the
+/// frame pair in flight.
 #[derive(Debug)]
 struct SaBakedSample {
+    old_document: Option<crate::scene::Document>,
     document: crate::scene::Document,
     from: String,
     to: String,
     plan: SaBakedPlan,
-    validation: std::sync::OnceLock<Result<(), String>>,
 }
 
 /// One-bake-many-samples session over a [`SaBakeContext`]: the stateful core
@@ -500,8 +584,13 @@ impl SaBakeSession {
         old_root: &str,
         new_root: &str,
         revision: u64,
-    ) -> Result<(), BakeConflict> {
+    ) -> Result<(), SaBakeError> {
         self.baked = None;
+        let same_doc = std::ptr::eq(old_doc, new_doc);
+        old_doc.validate().map_err(SaBakeError::InvalidDocument)?;
+        if !same_doc {
+            new_doc.validate().map_err(SaBakeError::InvalidDocument)?;
+        }
         let plan = PlanTree::bake(
             old_doc,
             new_doc,
@@ -510,14 +599,21 @@ impl SaBakeSession {
             &self.context,
             revision,
         )?;
+        let old_document = if same_doc {
+            None
+        } else {
+            let mut old_snapshot = old_doc.clone();
+            old_snapshot.nodes.share();
+            Some(old_snapshot)
+        };
         let mut snapshot = new_doc.clone();
         snapshot.nodes.share();
         self.baked = Some(SaBakedSample {
+            old_document,
             document: snapshot,
             from: old_root.to_string(),
             to: new_root.to_string(),
             plan,
-            validation: std::sync::OnceLock::new(),
         });
         Ok(())
     }
@@ -530,11 +626,9 @@ impl SaBakeSession {
             .baked
             .as_ref()
             .ok_or_else(|| "No baked animation plan; call bake first".to_string())?;
-        baked
-            .validation
-            .get_or_init(|| baked.document.validate())
-            .clone()?;
-        PlanTree::sample_document_with_plan_prevalidated(
+        let old_doc = baked.old_document.as_ref().unwrap_or(&baked.document);
+        PlanTree::sample_documents_with_plan_prevalidated(
+            old_doc,
             &baked.document,
             &baked.from,
             &baked.to,

@@ -157,8 +157,44 @@ function translateFigNonfiniteDetail(detail: string): string {
   return ''
 }
 
+const EXPORT_SETTINGS_REASON_ZH: Readonly<Record<string, string>> = Object.freeze({
+  'count > 16': '单个图层的导出预设数量超过上限（最多 16 项）',
+  'preset id': '导出预设标识为空或超过 128 字节上限',
+  'duplicate preset id': '存在重复的导出预设标识',
+  'unsupported format': '包含不支持的导出格式（支持 png、svg、jpeg、jpg、webp、avif、pdf、pdf-vector、tiff、heic、eps）',
+  'scale out of range 0..=128': '导出缩放倍率（scale）超出有效范围（0–128）',
+  'scale=0 without absolute width/height constraint': '导出预设的缩放倍率（scale）为 0，且缺少有效的绝对宽/高尺寸约束',
+  'suffix exceeds 80 UTF-16 code units': '导出后缀长度超过 80 个字符上限',
+  'suffix contains forbidden path or control character': '导出后缀包含不支持的路径或控制字符',
+})
+
+const KERNEL_ERROR_ZH: Readonly<Record<string, string>> = Object.freeze({
+  'Invalid layer export settings': '图层导出设置无效',
+  'Invalid imported font identities': '导入的字体标识信息无效',
+})
+
+function translateKernelErrorToZh(message: string): string {
+  const prefix = 'invalid imported document: '
+  const stripped = message.startsWith(prefix) ? message.slice(prefix.length) : message
+  const exact = Object.hasOwn(KERNEL_ERROR_ZH, stripped) ? KERNEL_ERROR_ZH[stripped] : undefined
+  if (exact) return exact
+  const exportMatch = /^Invalid layer export settings \(([^)]+)\)$/.exec(stripped)
+  if (exportMatch) {
+    const detail = exportMatch[1]
+    const formatMatch = /^unsupported format: ([a-z0-9_-]{1,16})$/.exec(detail)
+    if (formatMatch) {
+      return `图层导出设置无效：不支持的导出格式「${formatMatch[1]}」（支持 png、svg、jpeg、jpg、webp、avif、pdf、pdf-vector、tiff、heic、eps）`
+    }
+    const reason = Object.hasOwn(EXPORT_SETTINGS_REASON_ZH, detail) ? EXPORT_SETTINGS_REASON_ZH[detail] : undefined
+    if (reason) return `图层导出设置无效：${reason}`
+    return `图层导出设置无效：${detail}`
+  }
+  return message
+}
+
 export function translateRuntimeError(message: string, locale: RuntimeErrorLocale = activeLocale): string {
-  if (locale !== 'en' || typeof message !== 'string' || !message) return message
+  if (typeof message !== 'string' || !message) return message
+  if (locale !== 'en') return translateKernelErrorToZh(message)
   const direct = Object.hasOwn(EXACT_EN, message) ? EXACT_EN[message] : undefined
   if (direct) return direct
   const nonfiniteMatch = /^FIG 几何包含非有限坐标（Nonfinite FIG coordinate）：对象类型 ([A-Z0-9_]+)，字段 ([A-Za-z0-9_.]+)(（[^）]+）)?。为保证几何安全已拒绝导入；请在 Figma 中检查零尺寸或损坏的矢量路径，将其拼合（Flatten）或重新导出为 \.fig 后重试。$/.exec(message)

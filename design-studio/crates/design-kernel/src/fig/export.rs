@@ -1870,7 +1870,7 @@ impl<'a> FigExporter<'a> {
                     !style.hidden_from_publishing,
                 );
                 node.insert("strokeWeight".into(), json!(0.0));
-                self.write_text_style(&text, &mut node)?;
+                self.write_text_style(&text, id, &mut node)?;
                 if let Some(size) = style
                     .value
                     .get("fontSize")

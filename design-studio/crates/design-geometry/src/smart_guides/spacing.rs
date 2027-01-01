@@ -387,7 +387,14 @@ impl SpacingIndex {
         let mut spans_x = Vec::with_capacity(siblings.len());
         let mut spans_y = Vec::with_capacity(siblings.len());
         for &r in siblings {
-            if finite_rect(r) && r.w > 0. && r.h > 0. {
+            if !finite_rect(r) {
+                return Self {
+                    spans: [Vec::new(), Vec::new()],
+                    max_end: [Vec::new(), Vec::new()],
+                    cross: [None, None],
+                };
+            }
+            if r.w > 0. && r.h > 0. {
                 spans_x.push(Span::new(r, Axis::X));
                 spans_y.push(Span::new(r, Axis::Y));
             }
@@ -441,12 +448,15 @@ impl SpacingIndex {
             } else {
                 &mut edges.dy
             };
+            if !delta.is_finite() {
+                continue;
+            }
             let limit = if edges.guides[slot].is_some() {
                 threshold.min(delta.abs())
             } else {
                 threshold
             };
-            if limit == 0. {
+            if !limit.is_finite() || limit <= 0. {
                 continue;
             }
             if let Some(hit) = self.snap_axis(slot, Span::new(moving, axis), threshold, limit) {
@@ -843,12 +853,15 @@ mod tests {
             } else {
                 &mut edges.dy
             };
+            if !delta.is_finite() {
+                continue;
+            }
             let limit = if edges.guides[slot].is_some() {
                 threshold.min(delta.abs())
             } else {
                 threshold
             };
-            if limit == 0. {
+            if !limit.is_finite() || limit <= 0. {
                 continue;
             }
             let span = Span::new(moving, axis);
@@ -864,5 +877,55 @@ mod tests {
             }
         }
         (edges, gaps)
+    }
+
+    #[test]
+    fn corrupt_siblings_fail_closed_and_nan_edge_delta_is_not_overwritten() {
+        let valid_siblings = [rect(0., 0., 10., 10.), rect(20., 0., 10., 10.)];
+        let valid_index = SpacingIndex::new(&valid_siblings);
+        let (ok_snap, ok_gaps) = valid_index.snap(rect(39., 0., 10., 10.), 4., Snap::default());
+        assert_eq!(ok_snap.dx, 1.);
+        assert!(ok_gaps[0].is_some());
+
+        // Corrupt siblings (NaN, Inf, negative extent) must fail closed without panicking,
+        // including above CROSS_INDEX_MIN_LEN so CrossBandIndex is never built on corrupt data.
+        for bad in [
+            rect(f64::NAN, 0., 10., 10.),
+            rect(0., f64::INFINITY, 10., 10.),
+            rect(0., 0., -5., 10.),
+            rect(0., 0., 10., f64::NEG_INFINITY),
+        ] {
+            let mut siblings: Vec<WorldRect> = (0..80)
+                .map(|i| rect(i as f64 * 25., 0., 10., 10.))
+                .collect();
+            siblings[40] = bad;
+            let idx = SpacingIndex::new(&siblings);
+            assert!(idx.spans[0].is_empty() && idx.spans[1].is_empty());
+            assert!(idx.cross[0].is_none() && idx.cross[1].is_none());
+            let (out, gaps) = idx.snap(rect(39., 0., 10., 10.), 6., Snap::default());
+            assert_eq!(out, Snap::default());
+            assert_eq!(gaps, [None, None]);
+        }
+
+        // A pre-existing NaN delta on `edges` must never pass through `threshold.min(NaN)`
+        // and silently overwrite the edge snap with a spacing snap.
+        let nan_edges = Snap {
+            dx: f64::NAN,
+            dy: 0.,
+            guides: [
+                Some(crate::smart_guides::Guide {
+                    axis: Axis::X,
+                    position: 40.,
+                    start: 0.,
+                    end: 10.,
+                }),
+                None,
+            ],
+            target_spans: [Some((0., 10.)), None],
+        };
+        let (out, gaps) = valid_index.snap(rect(39., 0., 10., 10.), 4., nan_edges);
+        assert!(out.dx.is_nan());
+        assert!(out.guides[0].is_some());
+        assert!(gaps[0].is_none());
     }
 }

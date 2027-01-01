@@ -2089,7 +2089,7 @@ inline float blend_scalar_channel(float b, float s, uint32_t mode, bool& retry) 
             return blend_min_checked(b, 0.0f, retry);
         }
         if (b < 0.0f) {
-            return 1.0f - blend_min_checked((1.0f - b) / s, 1.0f - b, retry);
+            return 1.0f - (1.0f - b) / s;
         }
         return 1.0f - blend_min_checked((1.0f - b) / s, 1.0f, retry);
     case FUTUREOX_BLEND_HARD_LIGHT:
@@ -2164,10 +2164,10 @@ inline void blend_scalar_pixel(
     s[2] = src_raw[2] * alpha;
     s[3] = src_raw[3] * alpha;
 
-    if (s[3] <= 0.0f) {
+    if (!(s[3] > 0.0f) || !blend_is_finite(s[3])) {
         return;
     }
-    if (d[3] <= 0.0f) {
+    if (!(d[3] > 0.0f) || !blend_is_finite(d[3])) {
         d[0] = s[0];
         d[1] = s[1];
         d[2] = s[2];
@@ -2412,9 +2412,7 @@ static inline blend_v4f bv_blend_channel(
         const blend_v4f one_minus_b = bv_sub(one, b);
         const blend_v4f divided = bv_div(one_minus_b, s);
         const blend_v4f positive = bv_sub(one, bv_min_checked(divided, one, retry));
-        const blend_v4f negative = bv_sub(
-            one, bv_min_checked(divided, one_minus_b, retry)
-        );
+        const blend_v4f negative = bv_sub(one, divided);
         const blend_v4f by_backdrop = bv_select(bv_lt(b, zero), negative, positive);
         const blend_v4f inner = bv_select(
             bv_le(s, zero), bv_min_checked(b, zero, retry), by_backdrop
@@ -2586,6 +2584,8 @@ static unsigned composite_over_mode_specialized(
         out_b = bv_select(src_zero, db, bv_select(dst_zero, sb, out_b));
         out_a = bv_select(src_zero, da, bv_select(dst_zero, sa, out_a));
 
+        group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(sa), infinity)));
+        group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(da), infinity)));
         group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_r), infinity)));
         group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_g), infinity)));
         group_retry = bv_or(group_retry, bv_not(bv_lt(bv_abs(out_b), infinity)));

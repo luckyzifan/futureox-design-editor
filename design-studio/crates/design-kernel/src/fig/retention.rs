@@ -1646,28 +1646,65 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
         let Some(id) = node_id(key) else {
             continue;
         };
-        if !doc.nodes.contains_key(&id) {
+        if id.len() > 256 {
             continue;
         }
+        let Some(run_count) = doc.nodes.get(&id).map(|node| node.text_runs.len()) else {
+            continue;
+        };
         let system = doc.design_system.get_or_insert_with(Default::default);
+        if !system.font_sources.contains_key(&id) && system.font_sources.len() >= 20_000 {
+            continue;
+        }
         let entry =
             system
                 .font_sources
                 .entry(id)
                 .or_insert_with(|| crate::design_system::FontSource {
-                    style: source.style.clone(),
-                    runs: source.runs.clone(),
+                    style: source
+                        .style
+                        .as_ref()
+                        .filter(|s| !s.is_empty() && s.len() <= 512)
+                        .cloned(),
+                    runs: source
+                        .runs
+                        .iter()
+                        .filter(|(k, v)| {
+                            k.parse::<usize>().is_ok_and(|i| i < run_count)
+                                && !v.is_empty()
+                                && v.len() <= 512
+                        })
+                        .take(4096)
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
                     resolved: Default::default(),
                     digest: None,
                     run_digests: BTreeMap::new(),
                 });
-        if entry.style.is_none() {
-            entry.style = source.style.clone();
+        if entry.style.is_none()
+            && let Some(style) = source
+                .style
+                .as_ref()
+                .filter(|s| !s.is_empty() && s.len() <= 512)
+        {
+            entry.style = Some(style.clone());
         }
-        if let Some(digest) = &source.digest {
+        if entry.style.is_some()
+            && let Some(digest) = &source.digest
+        {
             entry.digest = Some(digest.clone());
         }
         for (index, digest) in &source.run_digests {
+            if !entry.runs.contains_key(index)
+                && entry.runs.len() < 4096
+                && index.parse::<usize>().is_ok_and(|i| i < run_count)
+                && let Some(name) = source
+                    .runs
+                    .get(index)
+                    .filter(|v| !v.is_empty() && v.len() <= 512)
+            {
+                entry.runs.insert(index.clone(), name.clone());
+            }
             if entry.runs.contains_key(index) {
                 entry.run_digests.insert(index.clone(), digest.clone());
             }

@@ -310,9 +310,13 @@ export function translateProfessional(source: string, locale: InterfaceLocale = 
   if (typeof source !== 'string' || source.length === 0) return source
   if (locale !== 'en') {
     if (Object.hasOwn(chineseError, source)) return chineseError[source]
+    const runtimeZh = translateRuntimeError(source, locale)
+    if (runtimeZh !== source) return runtimeZh
     if (source.startsWith('Error: ')) {
       const inner = source.slice(7)
       if (Object.hasOwn(chineseError, inner)) return `Error: ${chineseError[inner]}`
+      const innerZh = translateRuntimeError(inner, locale)
+      if (innerZh !== inner) return `Error: ${innerZh}`
     }
     return source
   }

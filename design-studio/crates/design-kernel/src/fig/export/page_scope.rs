@@ -427,7 +427,13 @@ fn retain_page_sketch_containers(
             }
         }
     }
-    for key in ["sharedStyleFidelity", "sharedStyleFades", "sharedStyleContext"] {
+    for key in [
+        "sharedStyleFidelity",
+        "sharedStyleFades",
+        "sharedStyleContext",
+        "figStyleFontFaces",
+        "figStyleFontFamilies",
+    ] {
         if let Some(value) = system.sketch_containers.get_mut(key) {
             if let Some(map) = value.as_object_mut() {
                 map.retain(|key, _| resource.styles.contains(key));
@@ -488,6 +494,9 @@ fn retain_page_resources(
         .sketch_datasets
         .retain(|id, _| resource.datasets.contains(id));
     system.styles.retain(|id, _| resource.styles.contains(id));
+    system
+        .font_sources
+        .retain(|id, _| resource.nodes.contains(id) || resource.styles.contains(id));
     system
         .variables
         .retain(|id, _| resource.variables.contains(id));
@@ -595,7 +604,9 @@ pub(super) fn scope_page(
     doc.reviews.retain(|review| review.page_id == page_id);
     doc.animations.retain(|clip| clip.page_id == page_id);
     if let Some(system) = &mut doc.design_system {
-        system.font_sources.retain(|id, _| retained.contains(id));
+        system
+            .font_sources
+            .retain(|id, _| retained.contains(id) || system.styles.contains_key(id));
     }
     if let Some(proto) = &mut doc.prototype {
         proto.interactions.retain(|id, _| nodes.contains(id));

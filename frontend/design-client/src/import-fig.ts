@@ -2,7 +2,7 @@ import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rou
 import { applyFigDevMeasures } from './fig-dev-measures'
 import { assertImportInputBytes } from './import-input-policy'
 import { applyRetainedLocalAuto } from './import-fig-local-auto'
-import { setupFigRetention } from './import-fig-retention'
+import { mergeRetainedFontSource, setupFigRetention } from './import-fig-retention'
 import { applyFigAnimationRetention, ensureFigAnimationSchema } from './import-fig-animations'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
@@ -12,6 +12,7 @@ export { figArchive } from './import-fig-archive'
 import { decompressFigZstd, isFigZstdStream } from './import-fig-zstd'
 import { boundedImportWarnings } from './import-warnings'
 import { adler32 } from './shared/checksums'
+import { utf8ByteLength } from './shared/encoding'
 import { ByteBuffer, decodeBinarySchema, type Definition, type Schema } from 'kiwi-schema'
 import {
   blank,
@@ -1090,20 +1091,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       receipts.set(layer.id, {...receipts.get(layer.id), sourceWeightAxes})
     }
     const retained = futureoxArchive ? retainedFontSources.get(guid(record.guid)) : undefined
-    if (retained) {
-      if (retained.style) importedFonts.style = retained.style
-      if (retained.digest) importedFonts.digest = retained.digest
-      if (retained.runDigests) {
-        importedFonts.runDigests = { ...(importedFonts.runDigests ?? {}), ...retained.runDigests }
-      }
-    }
-    if (importedFonts.style || Object.keys(importedFonts.runs).length || importedFonts.digest) {
+    mergeRetainedFontSource(importedFonts, retained, layer.textRuns?.length ?? 0)
+    if ((importedFonts.style || Object.keys(importedFonts.runs).length) && utf8ByteLength(layer.id) <= 256) {
       doc.designSystem ??= emptySystem()
       doc.designSystem.fontSources ??= {}
-      doc.designSystem.fontSources[layer.id] = importedFonts
-      if (importedFonts.style || Object.keys(importedFonts.runs).length) {
-        warnings.add(`字体 ${record.fontName?.family || importedFonts.style || '片段字体'} 尚需匹配，已保留文字内容`)
+      if (Object.hasOwn(doc.designSystem.fontSources, layer.id) || Object.keys(doc.designSystem.fontSources).length < 20_000) {
+        doc.designSystem.fontSources[layer.id] = importedFonts
       }
+      warnings.add(`字体 ${record.fontName?.family || importedFonts.style || '片段字体'} 尚需匹配，已保留文字内容`)
     }
   }
   const getBlob = (index: number) => {
@@ -1721,8 +1716,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       n.constrainProportions = true
     }
     n.opacity = typeof r.opacity === 'number' && Number.isFinite(r.opacity) ? Math.max(0, Math.min(1, r.opacity)) : 1
-    const defaultBlend = kind === 'frame' || kind === 'group' || kind === 'section' ? 'pass-through' : 'normal'
-    const mappedBlend = r.blendMode === undefined ? defaultBlend : figBlendMode(r.blendMode)
+    // Figma's Kiwi BlendMode enum defaults to PASS_THROUGH (0) and omits the
+    // field on save when a node uses PASS_THROUGH, regardless of layer kind.
+    const mappedBlend = r.blendMode === undefined ? 'pass-through' : figBlendMode(r.blendMode)
     if (mappedBlend) {
       n.blend = mappedBlend
     } else {

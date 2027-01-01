@@ -134,6 +134,7 @@ fn mcp_full_frame_backdrop_uses_the_requested_sine_arithmetic() {
                         let phase = [x * 2 + dx, y * 2 + dy];
                         let noise = if profile == "figmaMcp" {
                             futureox_design_kernel::figma_gradient::software_dither_offset(phase)
+                                .unwrap()
                         } else {
                             futureox_design_kernel::figma_gradient::dither_offset(phase).unwrap()
                         };

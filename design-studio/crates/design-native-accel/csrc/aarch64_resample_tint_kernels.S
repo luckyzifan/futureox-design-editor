@@ -308,9 +308,9 @@ FO_SYM(futureox_asm_aarch64_apply_tint_normal_f32x4):
     fmul  v24.4s, v16.4s, v1.4s
     fadd  v22.4s, v22.4s, v24.4s
     ins   v22.s[3], v16.s[3]
-    // Exact Rust `clamp(0.0, 1.0)` preserving -0.0 and NaN:
-    fcmlt v24.4s, v22.4s, #0.0
-    bsl   v24.16b, v2.16b, v22.16b
+    // Exact Rust `sanitize_unit`: keeps -0.0 and maps negative and NaN to +0.0.
+    fcmge v24.4s, v22.4s, #0.0
+    bsl   v24.16b, v22.16b, v2.16b
     fcmgt v26.4s, v24.4s, v3.4s
     bsl   v26.16b, v3.16b, v24.16b
     fmul  v26.4s, v26.4s, v4.4s
@@ -325,8 +325,8 @@ FO_SYM(futureox_asm_aarch64_apply_tint_normal_f32x4):
     fmul  v25.4s, v17.4s, v1.4s
     fadd  v23.4s, v23.4s, v25.4s
     ins   v23.s[3], v17.s[3]
-    fcmlt v25.4s, v23.4s, #0.0
-    bsl   v25.16b, v2.16b, v23.16b
+    fcmge v25.4s, v23.4s, #0.0
+    bsl   v25.16b, v23.16b, v2.16b
     fcmgt v27.4s, v25.4s, v3.4s
     bsl   v27.16b, v3.16b, v25.16b
     fmul  v27.4s, v27.4s, v4.4s
@@ -347,8 +347,8 @@ FO_SYM(futureox_asm_aarch64_apply_tint_normal_f32x4):
     fmul  v24.4s, v16.4s, v1.4s
     fadd  v22.4s, v22.4s, v24.4s
     ins   v22.s[3], v16.s[3]
-    fcmlt v24.4s, v22.4s, #0.0
-    bsl   v24.16b, v2.16b, v22.16b
+    fcmge v24.4s, v22.4s, #0.0
+    bsl   v24.16b, v22.16b, v2.16b
     fcmgt v26.4s, v24.4s, v3.4s
     bsl   v26.16b, v3.16b, v24.16b
     fmul  v26.4s, v26.4s, v4.4s

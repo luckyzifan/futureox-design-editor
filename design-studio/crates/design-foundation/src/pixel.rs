@@ -95,11 +95,12 @@ impl Pixel {
         ]
     }
     pub fn mask_alpha(self, luminance: bool) -> f32 {
-        if luminance {
-            (self.0[0] * 0.2126 + self.0[1] * 0.7152 + self.0[2] * 0.0722).clamp(0., 1.)
+        let v = if luminance {
+            self.0[0] * 0.2126 + self.0[1] * 0.7152 + self.0[2] * 0.0722
         } else {
             self.0[3]
-        }
+        };
+        if v.is_finite() { v.clamp(0., 1.) } else { 0. }
     }
     pub fn over_rgba8(self, source: Self, opacity: f32) -> Self {
         self.over_rgba8_mode(source, opacity, BlendMode::Normal)
@@ -159,11 +160,12 @@ impl Pixel {
         )
     }
     pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
-        if a.is_nan() {
+        if !a.is_finite() || a <= 0. {
             return Self([0., 0., 0., 0.]);
         }
-        let a = a.clamp(0., 1.);
-        Self([r * a, g * a, b * a, a])
+        let a = a.min(1.);
+        let sanitize = |c: f32| if c.is_finite() { c * a } else { 0. };
+        Self([sanitize(r), sanitize(g), sanitize(b), a])
     }
     pub fn hex(s: &str, alpha: f32) -> Result<Self, String> {
         let Some(rest) = s.strip_prefix('#') else {
@@ -198,7 +200,7 @@ impl Pixel {
     pub fn tint_atop(self, tint: Self, mode: BlendMode) -> Self {
         let sa = tint.0[3];
         let da = self.0[3];
-        if sa <= 0. || da <= 0. {
+        if !(sa > 0.) || !sa.is_finite() || !(da > 0.) || !da.is_finite() {
             return self;
         }
         if mode == BlendMode::PlusLighter {
@@ -269,10 +271,10 @@ pub fn set_lum(mut c: [f32; 3], l: f32) -> [f32; 3] {
     c = c.map(|v| v + d);
     let l = lum(c);
     let min = c.into_iter().fold(f32::INFINITY, f32::min);
-    let max = c.into_iter().fold(f32::NEG_INFINITY, f32::max);
     if min < 0. {
         c = c.map(|v| l + (v - l) * l / (l - min).max(1e-10));
     }
+    let max = c.into_iter().fold(f32::NEG_INFINITY, f32::max);
     if max > 1. {
         c = c.map(|v| l + (v - l) * (1. - l) / (max - l).max(1e-10));
     }
@@ -288,10 +290,10 @@ fn set_lum_bounded(mut c: [f32; 3], l: f32, lo: f32, hi: f32) -> [f32; 3] {
     let hi = hi.max(l);
     let lo = lo.min(l);
     let min = c.into_iter().fold(f32::INFINITY, f32::min);
-    let max = c.into_iter().fold(f32::NEG_INFINITY, f32::max);
     if min < lo {
         c = c.map(|v| l + (v - l) * (l - lo) / (l - min).max(1e-10));
     }
+    let max = c.into_iter().fold(f32::NEG_INFINITY, f32::max);
     if max > hi {
         c = c.map(|v| l + (v - l) * (hi - l) / (max - l).max(1e-10));
     }
@@ -339,7 +341,7 @@ fn channel(b: f32, s: f32, mode: BlendMode) -> f32 {
             } else if s <= 0. {
                 b.min(0.)
             } else if b < 0. {
-                1. - ((1. - b) / s).min(1. - b)
+                1. - (1. - b) / s
             } else {
                 1. - ((1. - b) / s).min(1.)
             }
@@ -425,10 +427,10 @@ impl Pixel {
     /// shortcuts and per-channel arithmetic as the general blend entry.
     #[inline]
     pub fn over_normal(self, src: Pixel) -> Pixel {
-        if src.0[3] <= 0. {
+        if !(src.0[3] > 0.) || !src.0[3].is_finite() {
             return self;
         }
-        if self.0[3] <= 0. {
+        if !(self.0[3] > 0.) || !self.0[3].is_finite() {
             return src;
         }
         let inverse = 1. - src.0[3];
@@ -440,10 +442,10 @@ pub fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
     if mode == BlendMode::Normal {
         return dst.over_normal(src);
     }
-    if src.0[3] <= 0. {
+    if !(src.0[3] > 0.) || !src.0[3].is_finite() {
         return dst;
     }
-    if dst.0[3] <= 0. {
+    if !(dst.0[3] > 0.) || !dst.0[3].is_finite() {
         return src;
     }
     if mode == BlendMode::PlusLighter {
@@ -644,5 +646,65 @@ mod pixel_rgb_tests {
         assert_eq!(nan_inf, Pixel([0.0, 0.0, 0.0, 0.0]));
         let nan_hex = Pixel::hex("#112233", f32::NAN).unwrap();
         assert_eq!(nan_hex, Pixel([0.0, 0.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn pixel_sanitizes_nonfinite_inputs_recomputes_set_lum_max_and_burns_negative_wide_gamut() {
+        // Pixel::rgba sanitizes non-finite RGB and alpha, zeroing when alpha <= 0 or non-finite.
+        assert_eq!(
+            Pixel::rgba(f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0),
+            Pixel([0.0; 4])
+        );
+        assert_eq!(
+            Pixel::rgba(f32::NAN, 0.5, f32::INFINITY, 1.0),
+            Pixel([0.0, 0.5, 0.0, 1.0])
+        );
+        assert_eq!(Pixel::rgba(0.5, 0.5, 0.5, f32::INFINITY), Pixel([0.0; 4]));
+
+        // mask_alpha clamps to [0, 1] and maps non-finite to 0 (both alpha and luminance modes).
+        assert_eq!(Pixel([0.2, 0.4, 0.6, 2.5]).mask_alpha(false), 1.0);
+        assert_eq!(Pixel([0.2, 0.4, 0.6, -0.5]).mask_alpha(false), 0.0);
+        assert_eq!(Pixel([0.2, 0.4, 0.6, f32::NAN]).mask_alpha(false), 0.0);
+        assert_eq!(Pixel([0.2, 0.4, 0.6, f32::INFINITY]).mask_alpha(false), 0.0);
+        assert_eq!(Pixel([5.0, 5.0, 5.0, 1.0]).mask_alpha(true), 1.0);
+        assert_eq!(Pixel([f32::NAN, 0.5, 0.5, 1.0]).mask_alpha(true), 0.0);
+
+        // Non-finite source alpha in over_normal, over_mode, and tint_atop must preserve dst.
+        let dst = Pixel::rgba(0.6, 0.4, 0.2, 0.8);
+        for bad_alpha in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let bad_src = Pixel([0.5, 0.5, 0.5, bad_alpha]);
+            assert_eq!(dst.over_normal(bad_src), dst);
+            assert_eq!(over_mode(dst, bad_src, BlendMode::Multiply), dst);
+            assert_eq!(dst.tint_atop(bad_src, BlendMode::Normal), dst);
+            assert_eq!(dst.tint_atop(bad_src, BlendMode::Multiply), dst);
+        }
+        let finite_src = Pixel::rgba(0.2, 0.5, 0.8, 0.6);
+        assert_eq!(Pixel([0.1, 0.2, 0.3, f32::NAN]).over_normal(finite_src), finite_src);
+        assert_eq!(
+            over_mode(Pixel([0.1, 0.2, 0.3, f32::NAN]), finite_src, BlendMode::Screen),
+            finite_src
+        );
+
+        // set_lum must recompute max AFTER lifting min < 0 so highlights reach 1.0 cleanly
+        // and already-in-gamut channels are not falsely compressed.
+        let shifted = set_lum([-1.0, 0.0, 2.0], 0.5);
+        let max_c = shifted.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        let min_c = shifted.into_iter().fold(f32::INFINITY, f32::min);
+        assert!(min_c >= -1e-6 && max_c <= 1.0 + 1e-6, "out of gamut: {shifted:?}");
+        assert!(
+            (max_c - 1.0).abs() < 1e-5,
+            "highlight must reach ceiling 1.0 instead of over-compressing, got {shifted:?}"
+        );
+        assert!((lum(shifted) - 0.5).abs() < 1e-5, "luminance drifted: {shifted:?}");
+        let shifted2 = set_lum([-2.0, 0.0, 1.8], 0.5);
+        assert!(shifted2.iter().all(|c| (-1e-6..=1.0 + 1e-6).contains(c)));
+        assert!(shifted2[2] > 0.9, "must not falsely shrink in-gamut channel: {shifted2:?}");
+
+        // Wide-gamut ColorBurn with negative backdrop b < 0 and 0 < s < 1 must evaluate
+        // 1 - (1 - b) / s instead of clamping to 0.
+        let burned = blend_rgb([-0.5, 1.0, 0.5], [0.5, 0.0, 0.0], BlendMode::ColorBurn);
+        assert!((burned[0] - (-2.0)).abs() < 1e-5, "got {burned:?}");
+        assert_eq!(burned[1], 1.0, "b >= 1 stays 1 even at s = 0");
+        assert_eq!(burned[2], 0.0, "b < 1 at s = 0 burns to 0");
     }
 }

@@ -3580,23 +3580,17 @@ thread_local! {
         animation_bake::SaBakeContext::new();
 }
 
-fn bake_conflict_error(conflict: animation_bake::BakeConflict) -> JsValue {
-    let error = js_sys::Error::new(conflict.message);
-    let set = |key: &str, value: JsValue| {
-        let _ = js_sys::Reflect::set(&error, &JsValue::from_str(key), &value);
+fn bake_error(error: animation_bake::SaBakeError) -> JsValue {
+    let conflict = match error {
+        animation_bake::SaBakeError::Conflict(conflict) => conflict,
+        animation_bake::SaBakeError::InvalidDocument(msg) => return JsValue::from_str(&msg),
     };
+    let error = js_sys::Error::new(conflict.message);
+    let set = |k: &str, v: JsValue| { let _ = js_sys::Reflect::set(&error, &JsValue::from_str(k), &v); };
     let frame_ref = |r: &animation_bake::SaFrameRef| {
         let entry = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(
-            &entry,
-            &JsValue::from_str("frameId"),
-            &JsValue::from_str(&r.frame_id),
-        );
-        let _ = js_sys::Reflect::set(
-            &entry,
-            &JsValue::from_str("generation"),
-            &JsValue::from_f64(r.generation as f64),
-        );
+        let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("frameId"), &JsValue::from_str(&r.frame_id));
+        let _ = js_sys::Reflect::set(&entry, &JsValue::from_str("generation"), &JsValue::from_f64(r.generation as f64));
         entry
     };
     let pair = |p: &(animation_bake::SaFrameRef, animation_bake::SaFrameRef)| {
@@ -3607,10 +3601,7 @@ fn bake_conflict_error(conflict: animation_bake::BakeConflict) -> JsValue {
     };
     set("kind", JsValue::from_f64(conflict.kind as f64));
     set("tag", JsValue::from_str(conflict.tag));
-    set(
-        "source",
-        JsValue::from_str(&format!("{}:{}", conflict.source_file, conflict.line)),
-    );
+    set("source", JsValue::from_str(&format!("{}:{}", conflict.source_file, conflict.line)));
     set("requested", pair(&conflict.requested).into());
     set("inFlight", pair(&conflict.in_flight).into());
     error.into()
@@ -3651,7 +3642,7 @@ impl AnimationBakeSession {
             serde_json::from_str(new_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         self.inner
             .bake(&old_doc, &new_doc, old_root, new_root, revision as u64)
-            .map_err(bake_conflict_error)
+            .map_err(bake_error)
     }
 
     /// Per-frame sample of the held plan; same JSON shape as

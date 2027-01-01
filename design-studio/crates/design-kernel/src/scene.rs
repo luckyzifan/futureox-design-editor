@@ -5,6 +5,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub(crate) mod export_settings;
 mod nodes;
 pub use nodes::DocumentNodes;
 
@@ -3059,43 +3060,6 @@ impl Document {
             .filter_map(|id| self.nodes.get(id))
             .find(|n| n.mask && n.visible)
     }
-    /// Sketch absolute-size presets archive `scale: 0` and keep the size mode
-    /// in retained source fields (`visibleScaleType` 1 = width, 2 = height).
-    /// A native render multiplier has no such record.
-    fn preserved_sketch_absolute_exports(&self, node: &Node) -> HashSet<usize> {
-        let raw = node
-            .bindings
-            .get("sketchExportFormatFields")
-            .map(String::as_str)
-            .or_else(|| {
-                self.design_system
-                    .as_ref()?
-                    .sketch_containers
-                    .get("nodeMetadata")?
-                    .get(&node.id)?
-                    .get("bindings")?
-                    .get("sketchExportFormatFields")?
-                    .as_str()
-            });
-        let Some(raw) = raw else {
-            return HashSet::new();
-        };
-        let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
-            return HashSet::new();
-        };
-        entries
-            .into_iter()
-            .filter_map(|entry| {
-                let index = entry.get("index")?.as_u64()?;
-                let mode = entry.pointer("/fields/visibleScaleType")?.as_u64()?;
-                if matches!(mode, 1 | 2) {
-                    usize::try_from(index).ok()
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
     pub(crate) fn validate_nodes<'a>(
         &self,
         nodes: impl IntoIterator<Item = (&'a String, &'a Node)>,
@@ -3369,67 +3333,7 @@ impl Document {
             if self.schema_version < 8 && !n.export_settings.is_empty() {
                 return Err("Layer exports require schema 8".into());
             }
-            let mut export_ids = HashSet::new();
-            let mut zero_scales = Vec::new();
-            let suffix_has_forbidden = |value: &str| -> bool {
-                if value
-                    .chars()
-                    .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
-                {
-                    return true;
-                }
-                if value.contains('/') {
-                    if value.starts_with('/') || value.contains("//") {
-                        return true;
-                    }
-                    let segments: Vec<&str> = value.split('/').collect();
-                    for (idx, segment) in segments.iter().enumerate() {
-                        if *segment == "." || *segment == ".." {
-                            return true;
-                        }
-                        if segment.is_empty() && idx + 1 < segments.len() {
-                            return true;
-                        }
-                    }
-                }
-                false
-            };
-            let malformed = n.export_settings.len() > 16
-                || n.export_settings.iter().enumerate().any(|(index, s)| {
-                    if s.scale == 0. {
-                        zero_scales.push(index);
-                    }
-                    s.id.is_empty()
-                        || s.id.len() > 128
-                        || !export_ids.insert(&s.id)
-                        || !matches!(
-                            s.format.as_str(),
-                            "png"
-                                | "svg"
-                                | "jpeg"
-                                | "jpg"
-                                | "webp"
-                                | "avif"
-                                | "pdf"
-                                | "pdf-vector"
-                                | "tiff"
-                                | "heic"
-                                | "eps"
-                        )
-                        || !s.scale.is_finite()
-                        || !(0.0..=128.).contains(&s.scale)
-                        || s.suffix.encode_utf16().count() > 80
-                        || suffix_has_forbidden(&s.suffix)
-                });
-            // Scale 0 is not a native multiplier. It remains valid only as the
-            // Sketch absolute-size sentinel carried with the source fields.
-            let bare_zero_scale = !zero_scales.is_empty() && {
-                let preserved = self.preserved_sketch_absolute_exports(n);
-                zero_scales.iter().any(|index| !preserved.contains(index))
-            };
-            if malformed || bare_zero_scale {
-                return Err("Invalid layer export settings".into());
-            }
+            export_settings::validate_node_export_settings(self, n)?;
             if self.schema_version < 7 && crate::layout::axis::requires_native_shape_schema_7(n) {
                 return Err("Native shape authoring requires schema 7".into());
             }

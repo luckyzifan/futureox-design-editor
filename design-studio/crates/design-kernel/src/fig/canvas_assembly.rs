@@ -1663,17 +1663,26 @@ fn document_from_canvas_inner(
         ) {
             version = version.max(16);
         }
-        if let Some(names) = crate::fig::weight::WeightSlots::retained_source_names(node)
-            && (names.style.is_some() || !names.runs.is_empty())
+        if node.id.len() <= 256
+            && let Some(names) = crate::fig::weight::WeightSlots::retained_source_names(node)
         {
-            source_fonts.insert(
-                node.id.clone(),
-                crate::design_system::FontSource {
-                    style: names.style,
-                    runs: names.runs,
-                    ..Default::default()
-                },
-            );
+            let style = names.style.filter(|s| !s.is_empty() && s.len() <= 512);
+            let runs: BTreeMap<String, String> = names
+                .runs
+                .into_iter()
+                .filter(|(k, v)| k.parse::<usize>().is_ok() && !v.is_empty() && v.len() <= 512)
+                .take(4096)
+                .collect();
+            if style.is_some() || !runs.is_empty() {
+                source_fonts.insert(
+                    node.id.clone(),
+                    crate::design_system::FontSource {
+                        style,
+                        runs,
+                        ..Default::default()
+                    },
+                );
+            }
         }
         if !node.bindings.is_empty() {
             let mut receipts = std::mem::take(&mut node.bindings);
@@ -1710,10 +1719,16 @@ fn document_from_canvas_inner(
         version = version.max(4);
     }
     if !source_fonts.is_empty() {
-        doc.design_system
+        let font_sources = &mut doc
+            .design_system
             .get_or_insert_with(Default::default)
-            .font_sources
-            .extend(source_fonts);
+            .font_sources;
+        for (id, source) in source_fonts {
+            if font_sources.len() >= 20_000 && !font_sources.contains_key(&id) {
+                break;
+            }
+            font_sources.insert(id, source);
+        }
         version = version.max(4);
     }
     // Receipts above stay inert. import_variables then adds only bindings

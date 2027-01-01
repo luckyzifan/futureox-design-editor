@@ -11,6 +11,7 @@ import { validVariableCode, validVariableDescription, type Variable } from './va
 import { validVariantAxisName, validVariantMap, validVariantValue } from './variant-names'
 import { applyFigVariableCollectionRetention } from './import-fig-variable-retention'
 import { syncSketchSwatchTables } from './sketch-swatch'
+import { utf8ByteLength } from './shared/encoding'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -144,6 +145,44 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   return style
 }
 
+function figStyleNameFromWeight(weight: number, italic: boolean): string {
+  const rounded = Math.round(weight)
+  const label = rounded <= 150 ? 'Thin'
+    : rounded <= 250 ? 'ExtraLight'
+      : rounded <= 350 ? 'Light'
+        : rounded <= 450 ? 'Regular'
+          : rounded <= 550 ? 'Medium'
+            : rounded <= 650 ? 'SemiBold'
+              : rounded <= 750 ? 'Bold'
+                : rounded <= 850 ? 'ExtraBold'
+                  : 'Black'
+  if (!italic) return label
+  return label === 'Regular' ? 'Italic' : `${label} Italic`
+}
+
+function validFigFontToken(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/.test(value)
+}
+
+function figStyleFontDigest(record: FigRecord, family: string, style: string): string | undefined {
+  const target = `${family}\0${style}`.toLowerCase()
+  const entries = [
+    ...(Array.isArray(record.derivedTextData?.fontMetaData) ? record.derivedTextData.fontMetaData : []),
+    ...(Array.isArray(record.textData?.fontMetaData) ? record.textData.fontMetaData : []),
+  ]
+  for (const meta of entries) {
+    const key = [meta?.key?.family, meta?.key?.style].filter(Boolean).join('\0').toLowerCase()
+    if (key !== target) continue
+    const bytes = meta?.fontDigest
+    if (bytes instanceof Uint8Array && bytes.length === 20) {
+      let hex = ''
+      for (let i = 0; i < 20; i++) hex += bytes[i].toString(16).padStart(2, '0')
+      return hex
+    }
+  }
+  return undefined
+}
+
 function remember(notes: string[], note: string) {
   if (notes.length < 32 && !notes.includes(note)) notes.push(note)
 }
@@ -240,8 +279,39 @@ export function applyFigDocumentSemantics(
     }
     else styles[id] = { name, kind: 'text', value: textStyleOf(record, warnings) }
     if (record.isPublishable === false) styles[id].hiddenFromPublishing = true
-    if (record.fontName?.family) {
-      const styleFonts = (system(doc).sketchContainers!.figStyleFontFamilies ??= {}) as Record<string, string>
+    if (record.styleType === 'TEXT' && record.fontName && validFigFontToken(record.fontName.family)) {
+      const sys = system(doc)
+      const containers = sys.sketchContainers ?? (sys.sketchContainers = {})
+      const styleFonts = (containers.figStyleFontFamilies ??= {}) as Record<string, string>
+      const family = record.fontName.family
+      styleFonts[id] = family
+      const textVal = styles[id].value as TextStyle | undefined
+      const weight = typeof textVal?.weight === 'number' && Number.isFinite(textVal.weight) ? textVal.weight : 400
+      const italic = textVal?.italic === true
+      const faceStyle = validFigFontToken(record.fontName.style)
+        ? record.fontName.style
+        : figStyleNameFromWeight(weight, italic)
+      const postscript = validFigFontToken(record.fontName.postscript) ? record.fontName.postscript : ''
+      const styleFaces = (containers.figStyleFontFaces ??= {}) as Record<string, {
+        family: string
+        style: string
+        postscript: string
+        weight: number
+        italic: boolean
+      }>
+      styleFaces[id] = { family, style: faceStyle, postscript, weight, italic }
+      const label = postscript || `${family} ${faceStyle}`
+      if (utf8ByteLength(id) <= 256 && label.length > 0 && utf8ByteLength(label) <= 512) {
+        const digest = figStyleFontDigest(record, family, faceStyle)
+        const fontSources = sys.fontSources ?? (sys.fontSources = {})
+        if (Object.hasOwn(fontSources, id) || Object.keys(fontSources).length < 20_000) {
+          fontSources[id] = digest ? { style: label, digest } : { style: label }
+        }
+      }
+    } else if (record.fontName?.family) {
+      const sys = system(doc)
+      const containers = sys.sketchContainers ?? (sys.sketchContainers = {})
+      const styleFonts = (containers.figStyleFontFamilies ??= {}) as Record<string, string>
       styleFonts[id] = String(record.fontName.family)
     }
   }
