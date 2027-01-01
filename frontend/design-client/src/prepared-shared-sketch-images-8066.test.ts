@@ -203,6 +203,40 @@ test.each(groups)('#8067 after tab close the current FD owns $count images (equa
   expect(end - start).toBeLessThan(1.4 * total)
 })
 
+test.each([false, true])('#8066/#8067 repeated archive members stay shared after inspection (raster: %s)', async raster => {
+  const size = 1024 * 1024 + 128
+  const names = Array.from({ length: 20 }, (_, i) => 'images/副本-' + i + '.png')
+  // Same size and hint. One member differs only in the final credit.
+  const body = (i: number) => 'A'.repeat(size - 4) + (i === 10 ? 'Aw==' : 'Ag==')
+  const open = async () => {
+    const document = blank('Sketch')
+    document.designSystem = { ...emptySystem(),
+      sketchContainers: { sketchAssetImageBytes: Object.fromEntries(names.map((name, i) => [name, body(i)])) },
+      ...(raster && { rasterAssets: { [ref]: prefix + body(0) } }),
+    }
+    const { header, stream } = send({ document, validatedJson: JSON.stringify(document) })
+    try {
+      expect(stream.rasterCount).toBe(raster ? 1 : 0)
+      expect(Object.keys(stream.sketchImages!.lengths)).toEqual(names)
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      return header
+    } finally { stream.port.close() }
+  }
+  const retained = heapSampler()
+  const start = await retained()
+  const result = await open()
+  const received = await retained()
+  const system = result.document.designSystem!
+  const archive = system.sketchContainers!.sketchAssetImageBytes as Record<string, string>
+  // Comparing the assembled strings can flatten each one independently.
+  for (const [i, name] of names.entries()) expect(archive[name] === body(i)).toBe(true)
+  if (raster) expect(system.rasterAssets![ref] === prefix + body(0)).toBe(true)
+  const inspected = await retained()
+  expect(result.validatedJson === JSON.stringify(result.document)).toBe(true)
+  expect(received - start).toBeLessThan(5 * size)
+  expect(inspected - start).toBeLessThan(6 * size)
+})
+
 test('#8067 direct archive candidates are bounded and never replace a different raster of equal size', () => {
   const body = 'A'.repeat(128 * 1024)
   const other = 'B'.repeat(body.length)

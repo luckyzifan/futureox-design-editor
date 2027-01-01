@@ -73,19 +73,19 @@ function imageHint(blocks: string[]) {
 // secondary index. Even a large group of equal sizes gets one lookup per URI.
 export function sketchImageBlocks(direct?: unknown) {
   const samples = new Map<number, { first: string[]; variants?: Map<string, string[]> }>()
-  // Reusing just the payload blocks still creates a fresh concatenated
-  // string per paint. V8 can flatten every copy on first inspection. Share
-  // the complete URI, scoped to this transfer and the exact MIME prefix.
-  const uris = new WeakMap<string[], Map<string, string>>()
-  function inlineUri(blocks: string[], header: string) {
-    let byHeader = uris.get(blocks)
-    if (!byHeader) uris.set(blocks, byHeader = new Map())
+  // V8 can flatten each concatenation independently on first inspection.
+  // Share the assembled string per transfer and exact MIME prefix. Bare
+  // archive members use the empty prefix, separate from every paint URI.
+  const strings = new WeakMap<string[], Map<string, string>>()
+  function imageString(blocks: string[], header: string) {
+    let byHeader = strings.get(blocks)
+    if (!byHeader) strings.set(blocks, byHeader = new Map())
     const existing = byHeader.get(header)
     if (existing !== undefined) return existing
-    let uri = header
-    for (const block of blocks) uri += block
-    byHeader.set(header, uri)
-    return uri
+    let value = header
+    for (const block of blocks) value += block
+    byHeader.set(header, value)
+    return value
   }
   function remember(size: number, blocks: string[]) {
     const group = samples.get(size)
@@ -120,7 +120,7 @@ export function sketchImageBlocks(direct?: unknown) {
       if (!last || !blocks) return
       remember(size, blocks)
       // A miss must publish only this image's own incoming bytes.
-      if (mode === 'inline') return inlineUri(blocks, header)
+      if (mode === 'inline') return imageString(blocks, header)
     }
     return (piece: string, last: boolean, prior?: string) => {
       blocks?.push(piece)
@@ -150,12 +150,7 @@ export function sketchImageBlocks(direct?: unknown) {
       }
       if (mode === 'raster') return credit
       if (!last || index !== sample.length || offset) return
-      if (mode === 'inline') return inlineUri(sample, header)
-      // Rebuild a rope only on an exact match. Never flatten an image-sized
-      // string to compare it or slice a prefix off a previous document.
-      let result = header
-      for (const block of sample) result += block
-      return result
+      return imageString(sample, header)
     }
   }
 }
@@ -182,6 +177,9 @@ export function sketchImageReader(
     if (end > sizes[plan.fragment]) throw invalid()
   }
   if (bytes <= threshold) throw invalid()
+  // Distinct archive paths can contain the same image even when no paint
+  // or raster references it. Keep the index local to this transfer.
+  const blocks = shared ?? (keys.length > 1 ? sketchImageBlocks() : undefined)
   const images: Record<string, string> = {}
   let at = plan.start
   for (let i = 0; i < plan.fragment; i++) at += sizes[i]
@@ -217,7 +215,7 @@ export function sketchImageReader(
         // Both the model and the wire must own the same verified string.
         if (!value.length) {
           before = part
-          compare = shared?.(remaining)
+          compare = blocks?.(remaining, '', 'inline')
           const table = remaining <= maxReuseUnits ? prior?.deref() : undefined
           const priorValue = table && Object.hasOwn(table, key) ? table[key] : undefined
           if (priorValue?.length === remaining) candidate = priorValue
@@ -229,7 +227,7 @@ export function sketchImageReader(
         // Also keep Unicode names from widening an image across blocks.
         let ascii = piece
         const size = plan.lengths[key]
-        const small = shared && size >= minSampleUnits && size <= threshold
+        const small = blocks && size >= minSampleUnits && size <= threshold
         if (piece.length !== block.length && (!candidate || piece.length < remaining) &&
             (small || (piece.length < size && (wide ??= /[^\x00-\xff]/.test(block))))) {
           const encoded = encoder.encode(piece)
