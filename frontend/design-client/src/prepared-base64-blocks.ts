@@ -1,8 +1,8 @@
 export const minSampleUnits = 64 * 1024
 
 // Equal-size assets often share file headers. Pick a short interior hint
-// across block boundaries, never joining or hashing the full payload. A hint
-// selects at most one candidate. Every byte still has to match below.
+// across block boundaries, never joining or hashing the full payload. A shared
+// hint is never proof of equality, even if the lengths also match.
 const hintOffset = 8192
 const hintLength = 8
 function payloadHint(blocks: string[]) {
@@ -16,8 +16,26 @@ function payloadHint(blocks: string[]) {
   return hint
 }
 
+// Read both sequences without flattening either payload. Sketch archive
+// members and inline paints can arrive at different credit boundaries.
+function sameBlocks(sample: string[], incoming: string[]) {
+  let index = 0, offset = 0
+  for (const piece of incoming) {
+    for (let at = 0; at < piece.length;) {
+      const block = sample[index]
+      if (!block) return false
+      const count = Math.min(block.length - offset, piece.length - at)
+      if (!block.startsWith(piece.slice(at, at + count), offset)) return false
+      at += count
+      offset += count
+      if (offset === block.length) { index++; offset = 0 }
+    }
+  }
+  return index === sample.length && offset === 0
+}
+
 // Index only blocks already owned by this transfer. Most lengths need no
-// secondary index. Even a large group of equal sizes gets one lookup per payload.
+// secondary index. Even a large group of equal sizes gets at most two exact comparisons.
 export function base64Blocks(initial?: Iterable<string>) {
   const samples = new Map<number, { first: string[]; variants?: Map<string, string[]> }>()
   // V8 can flatten each concatenation independently on first inspection.
@@ -34,12 +52,20 @@ export function base64Blocks(initial?: Iterable<string>) {
     byHeader.set(header, value)
     return value
   }
-  function remember(size: number, blocks: string[]) {
+  const alternates = new WeakMap<string[], string[]>()
+  function remember(size: number, blocks: string[], missed?: string[]) {
     const group = samples.get(size)
     if (!group) { samples.set(size, { first: blocks }); return }
     const variants = group.variants ??= new Map([[payloadHint(group.first), group.first]])
     const hint = payloadHint(blocks)
-    if (!variants.has(hint)) variants.set(hint, blocks)
+    const primary = variants.get(hint)
+    if (!primary) { variants.set(hint, blocks); return }
+    // Only a failed full comparison can install an alternate. Prior-document
+    // hits and header samples have not proved they differ from the primary.
+    if (primary !== missed) return
+    const other = alternates.get(primary)
+    if (!other) alternates.set(primary, blocks)
+    else if (sameBlocks(other, blocks)) return other
   }
   if (initial) for (const value of initial) remember(value.length, [value])
   return (length: number, header = '', mode: 'whole' | 'inline' | 'raster' = 'whole') => {
@@ -55,7 +81,8 @@ export function base64Blocks(initial?: Iterable<string>) {
     const miss = (last: boolean) => {
       matched = false
       if (!last || !blocks) return
-      remember(size, blocks)
+      const other = remember(size, blocks, sample)
+      if (other) return payloadString(other, header)
       // A miss must publish only the current payload's own bytes.
       if (mode === 'inline') return payloadString(blocks, header)
     }

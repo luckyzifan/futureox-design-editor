@@ -114,3 +114,26 @@ test.each(['Sketch', 'FD'])('#8066 #8067 #8080 repeated %s image table values ke
   for (const id of Object.keys(images)) expect(restored[id] === images[id]).toBe(true)
   expect(retained).toBeLessThan(5 * 1024 * 1024)
 })
+
+test('#8080 alternating images with a shared prefix stay distinct without retaining a copy per layer', async () => {
+  const heap = heapSampler()
+  const doc = blank('交替图像')
+  const first = uri(1024 * 1024)
+  const second = first.slice(0, 800000) + 'B' + first.slice(800001)
+  for (let i = 0; i < 20; i++) {
+    const layer = node('rectangle')
+    layer.fills = [photo(i % 2 ? second : first)]
+    doc.pages[0].children.push(layer.id)
+    doc.nodes[layer.id] = layer
+  }
+  const json = serializeDocumentJson(doc)
+  expect(json.endsWith('}')).toBe(true)
+  const start = await heap()
+  const snapshot = readAuthoredSnapshot(json)
+  const retained = await heap() - start
+  for (const [i, id] of doc.pages[0].children.entries()) {
+    expect(snapshot.nodes[id].fills[0].image === (i % 2 ? second : first)).toBe(true)
+  }
+  expect(serializeDocumentJson(snapshot) === json).toBe(true)
+  expect(retained).toBeLessThan(6 * 1024 * 1024)
+})

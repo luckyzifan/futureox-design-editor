@@ -322,3 +322,38 @@ test.each([size, 64 * 1024])('#8067 repeated images retain each MIME type, overr
   }
   expect(result.validatedJson === JSON.stringify(document)).toBe(true)
 })
+
+test.each([
+  { size: 64 * 1024, count: 288, streamed: false },
+  { size: 1024 * 1024, count: 18, streamed: true },
+])('#8066/#8067 alternating images with a shared prefix retain two exact payloads (streamed: $streamed)', async ({ size, count, streamed }) => {
+  const document = blank('Alternating images')
+  const prefix = 'data:image/png;base64,' + 'A'.repeat(size * 3 / 4)
+  const suffix = 'A'.repeat(size / 4 - 1)
+  const originals = [prefix + 'B' + suffix, prefix + 'C' + suffix]
+  for (let i = 0; i < count; i++) {
+    const layer = row(i, '', 0)
+    const fields = layer.instance?.overrides.$root ?? layer
+    const value = i % 2 ? (fields.strokes as DesignNode['strokes'])[0].paint : (fields.fills as Paint[])[0]
+    value.image = originals[i % 2]
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+  }
+  const heap = heapSampler()
+  const start = await heap()
+  const result = await transfer(document, streamed ? count : 0)
+  if (!streamed) {
+    // Discard only the separate direct wire. Streamed replies retain both
+    // their validated text and the published rows throughout the measurement.
+    expect(result.validatedJson === JSON.stringify(document)).toBe(true)
+    result.validatedJson = ''
+  }
+  const received = await heap() - start
+  for (let i = 0; i < count; i++) {
+    expect(image(result.document.nodes[id(i)], i) === originals[i % 2]).toBe(true)
+  }
+  const inspected = await heap() - start
+  if (streamed) expect(result.validatedJson === JSON.stringify(document)).toBe(true)
+  else expect(JSON.stringify(result.document) === JSON.stringify(document)).toBe(true)
+  expect(Math.max(received, inspected)).toBeLessThan(6 * 1024 * 1024)
+})

@@ -17,12 +17,20 @@ export function imageHint(length: number, first: string) {
 // collision can miss reuse but never substitutes one image for another.
 // Keep separate limits for sampling and comparing an immutable prior row.
 export function paintImageReader(limit = Number.MAX_SAFE_INTEGER, priorLimit = limit) {
+  const buckets = 1024
   const samples: string[] = []
   function share(value: string) {
     if (value.length < 28 || value.length > limit) return value
-    const index = imageHint(value.length, value) & 1023
+    const index = imageHint(value.length, value) & (buckets - 1)
     const candidate = samples[index]
     if (candidate === value) return candidate
+    // Two versions of the same asset can alternate throughout a document.
+    // Keep one extra exact candidate per slot, never an unbounded chain.
+    if (candidate !== undefined) {
+      const other = samples[index + buckets]
+      if (other === value) return other
+      samples[index + buckets] = candidate
+    }
     samples[index] = value
     return value
   }

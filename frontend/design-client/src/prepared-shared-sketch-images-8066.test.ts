@@ -305,3 +305,26 @@ test('a length hit requires every byte, keeps the receiving MIME type and respec
   expect(shared(body.length + header.length, header, 'raster')!(body, true)).toBe(header + body)
   expect(sketchImageBlocks()(body.length)!(body, true)).toBeUndefined()
 })
+
+test('#8066 same-hint Sketch images compare every byte even across different credit boundaries', () => {
+  const catalogue = sketchImageBlocks()
+  const a = 'A'.repeat(128 * 1024)
+  const b = a.slice(0, 92000) + 'B' + a.slice(92001)
+  const read = (payload: string, step: number, mime = '') => {
+    const put = catalogue(payload.length + mime.length, mime)
+    if (!put) throw new Error('missing block reader')
+    for (let i = 0; i < payload.length; i += step) {
+      const last = i + step >= payload.length
+      const result = put(payload.slice(i, i + step), last)
+      if (last) return result
+      expect(result).toBeUndefined()
+    }
+  }
+  expect(read(a, 24007)).toBeUndefined()
+  expect(read(b, 31009)).toBeUndefined()
+  expect(read(b, 4001, prefix) === prefix + b).toBe(true)
+  expect(read(a, 66007) === a).toBe(true)
+  expect(read(b.slice(0, -1) + 'C', 31009, prefix)).toBeUndefined()
+  expect(read('D' + b.slice(1), 8193)).toBeUndefined()
+  expect(read(b, 8191, 'data:image/webp;base64,') === 'data:image/webp;base64,' + b).toBe(true)
+})
