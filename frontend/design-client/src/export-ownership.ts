@@ -2,7 +2,7 @@ import { resourceLimits } from './resource-budget'
 import { crc32 } from './shared/checksums'
 import { desktopPet } from './desktop-pet'
 import { immutableDocument } from './immutable-document'
-import { subscribeIdleExportReclaim, subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
+import { reclaimIdleExports, subscribeIdleExportReclaim, subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
 import type { DesignDocument } from './model'
 import type { OperationStatus } from './operation-status-messages'
 import { commitPendingEdits } from './pending-edits.ts'
@@ -104,6 +104,7 @@ export class ExportOwner {
   private stopMemoryReclaim: (() => void) | null = null
   private cachedSession: {
     identity: Identity
+    key: string
     session: ReusableExportSession
     idle?: { timer: ReturnType<typeof setTimeout> }
     inUse: boolean
@@ -180,6 +181,10 @@ export class ExportOwner {
     // Even a caller that missed the UI boundary cannot export a live preview.
     if (!this.active || editor.propertyPreviewActive) return null
     if (this.current?.key === key && this.current.isCurrent()) return null
+    // Sequential menu PNGs reuse one worker. A different export can start
+    // another worker with the entire document, including from a separate
+    // panel or clipboard owner. Retire idle work before copying any bytes.
+    if (this.cachedSession?.key !== key) reclaimIdleExports(editor)
     // Snapshot before asynchronous import/render. Privately frozen immutable
     // editor documents are already detached from future mutations, so avoid
     // cloning hundreds of MiB on every page export while preserving clone
@@ -232,7 +237,7 @@ export class ExportOwner {
     }
     let entry = this.cachedSession
     if (!entry) {
-      entry = { identity: captured, session: createSession(request.document), inUse: false }
+      entry = { identity: captured, key: current.key, session: createSession(request.document), inUse: false }
       this.cachedSession = entry
     }
     if (entry.idle) {

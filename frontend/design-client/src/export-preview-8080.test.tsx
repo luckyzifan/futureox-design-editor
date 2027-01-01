@@ -24,7 +24,7 @@ function header(width: number, height: number, depth = 8) {
 }
 
 const state = { doc: blank(), page: 'page', selection: [], version: 0 }
-const editor = { state, sessionGeneration: 1, subscribe: () => () => {} }
+const editor = { state, sessionGeneration: 1, propertyPreviewActive: false, subscribe: () => () => {} }
 const urls = { createObjectURL: vi.fn((_blob: Blob) => 'blob:original'), revokeObjectURL: vi.fn() }
 let root: Root
 let owner: ExportOwner
@@ -212,4 +212,78 @@ test.each(['active', 'idle', 'replacement'])('#8080 a late oversized header cann
   expect(owner.getSnapshot()).toBe(second)
   expect(document.querySelector('a')?.download).toBe('second.png')
   expect(document.querySelector('img')).not.toBeNull()
+})
+
+test.each(['menu:fig', 'menu:sketch', 'color:8-bit', 'clipboard:png', 'layer-export'])(
+  '#8080 %s retires the previous idle PNG session before the next export starts', async key => {
+    const dispose = vi.fn()
+    const finishHeader = await pendingPageHeader(() => ({ dispose }), 32)
+    const separate = key === 'clipboard:png' || key === 'layer-export'
+    const target = separate ? new ExportOwner(urls) : owner
+    if (separate) target.activate(editor)
+    try {
+      await act(async () => {
+        const next = target.begin(editor, key)
+        if (!next) throw Error('missing request')
+        expect(dispose).toHaveBeenCalledOnce()
+        expect(next.isCurrent()).toBe(true)
+        target.finish(next)
+      })
+      await act(finishHeader)
+      // Reclaiming a worker must not destroy another owner's finished download.
+      expect(owner.getSnapshot()?.url).toBe(separate ? 'blob:original' : undefined)
+      expect(urls.revokeObjectURL).toHaveBeenCalledTimes(separate ? 0 : 1)
+      expect(dispose).toHaveBeenCalledOnce()
+    } finally { if (separate) target.dispose() }
+  },
+)
+
+test('#8080 other editors and refused requests leave an idle PNG session reusable', async () => {
+  const dispose = vi.fn()
+  const factory = vi.fn(() => ({ dispose }))
+  const finishHeader = await pendingPageHeader(factory)
+  const other = new ExportOwner(urls)
+  const foreign = { ...editor }
+  other.activate(foreign)
+  try {
+    const isolated = other.begin(foreign, 'menu:fig')
+    if (!isolated) throw Error('missing request')
+    other.finish(isolated)
+    editor.propertyPreviewActive = true
+    try { expect(owner.begin(editor, 'menu:fig')).toBeNull() }
+    finally { editor.propertyPreviewActive = false }
+    expect(dispose).not.toHaveBeenCalled()
+    await act(async () => {
+      const again = owner.begin(editor, 'menu:png')
+      if (!again) throw Error('missing request')
+      await owner.runWithSession(again, factory, async () => 'ok')
+      owner.finish(again)
+    })
+    await act(finishHeader)
+    expect(factory).toHaveBeenCalledOnce()
+    expect(dispose).not.toHaveBeenCalled()
+  } finally { other.dispose() }
+})
+
+test('#8080 a different owner cannot retire an in-flight PNG on the same editor', async () => {
+  const other = new ExportOwner(urls)
+  other.activate(editor)
+  const dispose = vi.fn()
+  try {
+    await act(async () => {
+      const png = owner.begin(editor, 'menu:png')!
+      await owner.runWithSession(png, () => ({ dispose }), async () => {
+        const selection = other.begin(editor, 'layer-export')!
+        expect(selection.isCurrent()).toBe(true)
+        expect(png.isCurrent()).toBe(true)
+        expect(dispose).not.toHaveBeenCalled()
+        other.finish(selection)
+      })
+      owner.finish(png)
+      expect(dispose).not.toHaveBeenCalled()
+      const next = other.begin(editor, 'layer-export')!
+      expect(dispose).toHaveBeenCalledOnce()
+      other.finish(next)
+    })
+  } finally { other.dispose() }
 })
