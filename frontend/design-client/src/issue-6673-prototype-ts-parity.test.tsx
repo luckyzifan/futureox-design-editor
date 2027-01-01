@@ -29,6 +29,7 @@ import {
   resolvePrototypeInteractionKey,
   writePrototypeInteractionKey,
 } from './prototype-key-bindings'
+import { useExitingOverlays, type ActiveOverlayRenderSnapshot } from './prototype-overlay-transitions'
 import { overlayExitMotionFrames } from './prototype-overlay-motion'
 import { sketchViewport, writeSketchViewport } from './sketch-prototype-viewport'
 import { bindVariantAxisVariable } from './variant-bindings'
@@ -452,6 +453,109 @@ describe('#6673 Section I.2, I.3 & II.3 — Overlay exit/swap animations, cross-
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Open Instant"]')?.click() })
     await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close A"]')?.click() })
     expect(host.querySelector('[data-testid="prototype-exiting-overlay"]')).toBeNull()
+  })
+
+  test.each(['swap', 'reopen', 'restart'])('interrupted overlay exits retire on %s in the same frame', async scenario => {
+    vi.useFakeTimers()
+    const doc = blank('Interrupted overlays')
+    doc.schemaVersion = 44
+    const home = frame('Home', 0, 0, 400, 340)
+    const open = rect('Open', 20, 20, 80, 40)
+    const instant = rect('Instant', 20, 80, 80, 40)
+    const a = frame('A', 420, 0, 220, 160)
+    const b = frame('B', 660, 0, 220, 160)
+    const swap = rect('Swap', 20, 20, 80, 40)
+    const back = rect('Return', 20, 20, 80, 40)
+    home.children = [open.id, instant.id]
+    a.children = [swap.id]
+    b.children = [back.id]
+    for (const n of [home, open, instant, a, b, swap, back]) doc.nodes[n.id] = n
+    doc.pages[0].children = [home.id, a.id, b.id]
+    doc.prototype = { startNode: home.id, interactions: {
+      [open.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: a.id, transitionStyle: 'dissolve', durationMs: 500 }] }],
+      [instant.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: a.id, transitionStyle: 'none', durationMs: 0 }] }],
+      [swap.id]: [{ trigger: 'click', actions: [{ kind: 'swap-overlay', target: b.id, transitionStyle: 'move-out-left', durationMs: 300 }] }],
+      [back.id]: [{ trigger: 'click', actions: [{ kind: 'swap-overlay', target: a.id, transitionStyle: 'push-right', durationMs: 700 }] }],
+    } }
+    assertWasmValid(doc)
+    await act(async () => { root?.render(<PrototypePlayer document={doc} startNode={home.id} onClose={() => {}} />) })
+    const click = async (id: string) => {
+      await act(async () => { host.querySelector<HTMLButtonElement>(`[data-prototype-owner="${id}"]`)!.click() })
+    }
+    const exiting = () => [...host.querySelectorAll<HTMLElement>('[data-exiting-overlay]')].map(el => el.dataset.exitingOverlay)
+    await click(open.id)
+    if (scenario === 'swap') {
+      await click(swap.id)
+      expect(exiting()).toEqual([a.id])
+      await click(back.id)
+      expect(exiting()).toEqual([b.id])
+      await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+      expect(exiting()).toEqual([b.id])
+      await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    } else if (scenario === 'restart') {
+      await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="prototype-restart"]')!.click() })
+      expect(host.querySelector('[data-prototype-overlay]')).toBeNull()
+    } else {
+      await act(async () => { host.querySelector<HTMLElement>('[data-prototype-overlay]')!.click() })
+      expect(exiting()).toEqual([a.id])
+      await click(instant.id)
+      expect(host.querySelector('[data-prototype-overlay]')?.getAttribute('data-prototype-overlay')).toBe(a.id)
+    }
+    expect(exiting()).toEqual([])
+  })
+
+  test('exit timers are bounded by stack depth and independent across levels', async () => {
+    vi.useFakeTimers()
+    const doc = blank('Stacked panels')
+    const entry = (id: string, index: number, serial: number): ActiveOverlayRenderSnapshot => ({
+      id, index, pageId: doc.pages[0].id, document: doc, box: { x: 0, y: 0, width: 100, height: 100 },
+      left: 0, top: 0, zIndex: index + 4, transparent: false, sketch: false, backdrop: 'transparent',
+      motion: { style: 'dissolve', duration: 1000, serial },
+    })
+    function Harness({ layers }: { layers: ActiveOverlayRenderSnapshot[] }) {
+      const { exitingOverlays } = useExitingOverlays({ currentFrame: 'home', activeOverlays: layers })
+      return <>{exitingOverlays.map(item => <span key={item.key}>{item.mode}-{item.id}</span>)}</>
+    }
+    const render = async (...layers: ActiveOverlayRenderSnapshot[]) => {
+      await act(async () => { root?.render(<Harness layers={layers} />) })
+      return [...host.querySelectorAll('span')].map(el => el.textContent).sort()
+    }
+    let base = entry('first', 0, 1)
+    const top = entry('second', 1, 2)
+    await render(base, top)
+    const idle = vi.getTimerCount()
+    expect(await render(base)).toEqual(['close-second'])
+    for (let i = 0; i < 20; i++) {
+      const next = entry('replacement' + i, 0, i + 3)
+      expect(await render(next)).toEqual(['close-second', 'swap-' + base.id])
+      expect(vi.getTimerCount()).toBe(idle + 2)
+      base = next
+    }
+    expect(await render(base, entry('third', 1, 23))).toEqual(['swap-replacement18'])
+    expect(vi.getTimerCount()).toBe(idle + 1)
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...window.matchMedia(''), matches: true })
+    expect(await render(base)).toEqual([])
+    expect(vi.getTimerCount()).toBe(idle)
+  })
+
+  test('ending a lower hold closes only its overlay when the next one moves down the stack', async () => {
+    vi.useFakeTimers()
+    const doc = blank('Stack')
+    const panel: ActiveOverlayRenderSnapshot = {
+      id: 'held', index: 0, pageId: doc.pages[0].id, document: doc, box: { x: 0, y: 0, width: 100, height: 100 },
+      left: 0, top: 0, zIndex: 4, transparent: false, sketch: false, backdrop: 'transparent',
+      motion: { style: 'dissolve', duration: 500, serial: 1 },
+    }
+    const top = { ...panel, id: 'pinned', motion: { ...panel.motion!, serial: 2 } }
+    function Harness({ hold }: { hold: boolean }) {
+      const { exitingOverlays } = useExitingOverlays({
+        currentFrame: 'home', activeOverlays: hold ? [panel, { ...top, index: 1, zIndex: 5 }] : [top],
+      })
+      return <>{exitingOverlays.map(item => <span key={item.key}>{item.mode}-{item.id}</span>)}</>
+    }
+    await act(async () => { root?.render(<Harness hold />) })
+    await act(async () => { root?.render(<Harness hold={false} />) })
+    expect(host.textContent).toBe('close-held')
   })
 
   test('cross-frame interactive component state preserves variant across matching frames unless reset is requested', () => {

@@ -29,6 +29,7 @@ export type ActiveOverlayRenderSnapshot = {
 
 export type ExitingOverlayEntry = {
   key: string
+  index: number
   id: string
   pageId: string
   box: Bounds
@@ -44,6 +45,12 @@ export type ExitingOverlayEntry = {
   document: DesignDocument
 }
 
+// Holding a lower overlay open and then releasing it can move a still-live
+// panel to another index. Swaps have a new target or a new motion serial.
+function samePanel(a: ActiveOverlayRenderSnapshot, b: ActiveOverlayRenderSnapshot) {
+  return a.id === b.id && a.motion?.serial === b.motion?.serial
+}
+
 export function useExitingOverlays(options: {
   currentFrame: string
   activeOverlays: readonly ActiveOverlayRenderSnapshot[]
@@ -56,42 +63,66 @@ export function useExitingOverlays(options: {
     overlays: [],
   })
   const serialRef = useRef(0)
-  const timersRef = useRef<Map<string, number>>(new Map())
+  const timersRef = useRef(new Map<string, { index: number; timer: number }>())
 
   const removeEntry = useCallback((key: string) => {
-    const timer = timersRef.current.get(key)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      timersRef.current.delete(key)
-    }
+    const pending = timersRef.current.get(key)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    timersRef.current.delete(key)
     setExiting(prev => prev.filter(item => item.key !== key))
   }, [])
 
   const clearExiting = useCallback(() => {
-    for (const timer of timersRef.current.values()) clearTimeout(timer)
+    for (const { timer } of timersRef.current.values()) clearTimeout(timer)
     timersRef.current.clear()
     setExiting([])
   }, [])
 
+  const resetOverlays = useCallback(() => {
+    // A restart on the same frame must not interpret the old stack as
+    // newly dismissed panels on the next layout pass.
+    prevRef.current.overlays = []
+    clearExiting()
+  }, [clearExiting])
+
   useLayoutEffect(() => {
     const prev = prevRef.current
     prevRef.current = { frame: currentFrame, overlays: [...activeOverlays] }
-    if (prev.frame !== currentFrame) {
-      if (timersRef.current.size > 0) clearExiting()
+    const pending = timersRef.current
+    if (!prev.overlays.length && !pending.size) return
+    if (prev.frame !== currentFrame || reducedMotionRequested()) {
+      if (pending.size) clearExiting()
       return
     }
-    if (!prev.overlays.length || reducedMotionRequested()) return
+
+    if (prev.overlays.length === activeOverlays.length && prev.overlays.every((old, i) =>
+      old.index === activeOverlays[i].index && samePanel(old, activeOverlays[i]))) return
+
+    // An exit owns one stack position until that position changes again.
+    // In particular an instant reopen interrupts a close without starting
+    // another exit. Do not disturb independent animations on other levels.
+    const changed = new Set<number>()
     const nextExiting: ExitingOverlayEntry[] = []
     const activeByIndex = new Map(activeOverlays.map(item => [item.index, item]))
+    for (const item of activeOverlays) {
+      if (item.motion && !Number.isFinite(item.motion.duration)) continue
+      if (!prev.overlays.some(old => old.index === item.index && samePanel(old, item))) changed.add(item.index)
+    }
     for (const prior of prev.overlays) {
       const replacement = activeByIndex.get(prior.index)
-      if (replacement && replacement.id === prior.id) continue
-      if (replacement && replacement.id !== prior.id) {
+      if (replacement?.id === prior.id) continue
+      if (prior.motion && !Number.isFinite(prior.motion.duration)) continue
+      changed.add(prior.index)
+      if (activeOverlays.some(item => samePanel(item, prior))) continue
+      const movedDown = replacement && prev.overlays.some(item => samePanel(item, replacement))
+      if (replacement && !movedDown) {
         const swapMotion = replacement.motion
         if (!swapMotion || !Number.isFinite(swapMotion.duration) || swapMotion.duration <= 0 || swapMotion.style === 'none') continue
         const isOutOnly = swapMotion.style.startsWith('move-out-') || swapMotion.style.startsWith('slide-out-')
         serialRef.current += 1
         nextExiting.push({
+          index: prior.index,
           key: `exit-swap-${prior.id}-${serialRef.current}`,
           id: prior.id,
           pageId: prior.pageId,
@@ -115,13 +146,14 @@ export function useExitingOverlays(options: {
       if (!closeMotion || !Number.isFinite(closeMotion.duration) || closeMotion.duration <= 0 || closeMotion.style === 'none') continue
       serialRef.current += 1
       nextExiting.push({
+        index: prior.index,
         key: `exit-close-${prior.id}-${serialRef.current}`,
         id: prior.id,
         pageId: prior.pageId,
         box: prior.box,
         left: prior.left,
         top: prior.top,
-        zIndex: prior.zIndex,
+        zIndex: movedDown ? replacement.zIndex - 1 : prior.zIndex,
         backdrop: prior.backdrop,
         backdropFilter: prior.backdropFilter,
         transparent: prior.transparent,
@@ -131,21 +163,27 @@ export function useExitingOverlays(options: {
         document: prior.document,
       })
     }
-    if (!nextExiting.length) return
-    setExiting(current => [...current, ...nextExiting])
-    for (const entry of nextExiting) {
-      if (!Number.isFinite(entry.motion.duration) || entry.motion.duration <= 0) continue
-      const timer = window.setTimeout(() => removeEntry(entry.key), entry.motion.duration + 32)
-      timersRef.current.set(entry.key, timer)
+    let interrupted = false
+    for (const [key, { index, timer }] of pending) {
+      if (!changed.has(index)) continue
+      clearTimeout(timer)
+      pending.delete(key)
+      interrupted = true
+    }
+    if (!interrupted && !nextExiting.length) return
+    setExiting(current => [...current.filter(item => !changed.has(item.index)), ...nextExiting])
+    for (const { key, index, motion } of nextExiting) {
+      const timer = window.setTimeout(() => removeEntry(key), motion.duration + 32)
+      pending.set(key, { index, timer })
     }
   }, [currentFrame, activeOverlays, closeInstant, clearExiting, removeEntry])
 
   useEffect(() => () => {
-    for (const timer of timersRef.current.values()) clearTimeout(timer)
+    for (const { timer } of timersRef.current.values()) clearTimeout(timer)
     timersRef.current.clear()
   }, [])
 
-  return { exitingOverlays: exiting, removeExitingOverlay: removeEntry, clearExitingOverlays: clearExiting }
+  return { exitingOverlays: exiting, removeExitingOverlay: removeEntry, clearExitingOverlays: resetOverlays }
 }
 
 export function ExitingOverlayLayer({
@@ -197,6 +235,7 @@ export function ExitingOverlayLayer({
       : undefined
     contentAnim.onfinish = () => onDoneRef.current(item.key)
     return () => {
+      contentAnim.onfinish = null
       contentAnim.cancel()
       backdropAnim?.cancel()
     }
