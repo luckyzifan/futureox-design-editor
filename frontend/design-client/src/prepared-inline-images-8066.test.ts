@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { blank, node, paint, stroke, type DesignDocument } from './model'
+import { blank, node, paint, stroke, validateDocument, type DesignDocument } from './model'
 import { immutableDocument } from './immutable-document'
 import { postPrepared, receivePrepared, SPECULATIVE_STAGE_CANVAS_MAX_BYTES } from './prepared-node-transfer'
 import { installTestGlobals } from './test-dom'
@@ -315,6 +315,103 @@ test.each(['missing override', 'wrong paint index'])('#8067 reject a %s without 
     if (mode === 'missing override') slot.override = 99
     else slot.index++
     const error = await new Promise<unknown>(resolve => receivePrepared(stream, header, complete, resolve))
+    expect(error).toBeInstanceOf(Error)
+    expect(complete).not.toHaveBeenCalled()
+    expect(header.document.nodes).toEqual({})
+    expect(header.validatedJson).toBe('')
+  } finally { stream.port.close() }
+})
+
+test.each([false, true])('#8067 a binary FD keeps instance overrides and direct strokes in wire order (same paints %s)', async same => {
+  const { encodeDocumentBinary, decodeDocumentBinary } = await import('./kernel/binfmt')
+  const { serializeDocumentJson } = await import('./document-compact-json')
+  const document = blank()
+  document.schemaVersion = 38
+  const master = node('frame')
+  master.component = { variants: {}, properties: {} }
+  const layer = node('frame')
+  const { encodePngFromRgba } = await import('./animation-export')
+  const side = same ? 288 : 208
+  const fill = (seed: number) => {
+    const pixels = new Uint8Array(side * side * 4)
+    for (let i = 0; i < pixels.length; i++) {
+      seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+      pixels[i] = i % 4 === 3 ? 255 : seed >>> 24
+    }
+    const uri = prefix + Buffer.from(encodePngFromRgba(pixels, side, side)).toString('base64')
+    expect(uri.length).toBeGreaterThan(same ? chunk : small)
+    return { ...paint('#ffffff', 'image'), image: uri }
+  }
+  const border = (seed: number) => ({ ...stroke(), paint: fill(seed) })
+  layer.fills = [fill(1)]
+  layer.strokes = [border(2), border(3)]
+  layer.instance = {
+    componentId: master.id, propertyValues: {},
+    overrides: { $root: { fills: [fill(same ? 1 : 4)], strokes: [border(same ? 2 : 5)] } },
+  }
+  document.nodes = { [master.id]: master, [layer.id]: layer }
+  document.pages[0].children = [master.id, layer.id]
+  const decoded = validateDocument(decodeDocumentBinary(encodeDocumentBinary(validateDocument(document))))
+  const original = serializeDocumentJson(decoded)
+  const json = leading + original
+  const { header, stream } = send(decoded, json)
+  const lengths: number[] = []
+  stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+    const row = data.block?.[layer.id]
+    if (!row) return
+    for (const entry of [row, row.instance.overrides.$root]) {
+      for (const paint of entry.fills) lengths.push(paint.image.length)
+      for (const stroke of entry.strokes) lengths.push(stroke.paint.image.length)
+    }
+  })
+  try {
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(lengths).toEqual([0, 0, 0, 0, 0])
+    expect(header.validatedJson === json).toBe(true)
+    expect(serializeDocumentJson(header.document) === original).toBe(true)
+    expect(serializeDocumentJson(decoded) === original).toBe(true)
+    expect(immutableDocument(header.document.nodes[layer.id].instance.overrides.$root)).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['split strokes', 'split overrides', 'late fill', 'duplicate trailing stroke'])(
+  '#8067 reject interleaved instance image slots before credit (%s)', mode => {
+    const { port1, port2 } = new MessageChannel()
+    const direct = { row: 0, field: 'strokes' as const, index: 0, length: chunk + 1 }
+    const override = { ...direct, override: 0 }
+    const slots = mode === 'split strokes' ? [direct, override, { ...direct, index: 1 }]
+      : mode === 'split overrides' ? [override, direct, { ...override, override: 1 }]
+      : mode === 'late fill' ? [override, { ...direct, field: 'fills' as const }]
+      : [override, direct, direct]
+    const stream = {
+      nodeCount: 1, port: port1, text: { length: leading.length + 1 },
+      inlineImages: slots.map((slot, i) => ({ ...slot, start: 13 + 2 * chunk * i })),
+    }
+    const credit = vi.spyOn(port1, 'postMessage')
+    try {
+      expect(() => receivePrepared(stream, { document: blank(), validatedJson: '' }, vi.fn(), vi.fn())).toThrow(/分批/)
+      expect(credit).not.toHaveBeenCalled()
+    } finally { port1.close(); port2.close() }
+  },
+)
+
+test('#8067 reject trailing stroke descriptors when the received instance is ordered last', async () => {
+  const { document, first } = overrideScene()
+  const { strokes, ...rest } = first
+  document.nodes[first.id] = { ...rest, strokes }
+  const { header, stream } = send(document, leading + JSON.stringify(document))
+  const complete = vi.fn()
+  let changed = false
+  stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+    const row = data.block?.[first.id]
+    if (!row) return
+    const { instance, ...fields } = row
+    data.block[first.id] = { ...fields, instance }
+    changed = true
+  })
+  try {
+    const error = await new Promise<unknown>(fail => receivePrepared(stream, header, complete, fail))
+    expect(changed).toBe(true)
     expect(error).toBeInstanceOf(Error)
     expect(complete).not.toHaveBeenCalled()
     expect(header.document.nodes).toEqual({})

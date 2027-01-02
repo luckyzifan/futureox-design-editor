@@ -67,6 +67,14 @@ export function planInlineImages(
   return smaller + archiveUnits > DIRECT_IMAGE_UNITS ? combined : ordinary
 }
 
+// FD sorts instance before strokes. Fresh editor rows usually append
+// instance last. Follow the admitted row's key order in the forward scan.
+function overridesBeforeStrokes(node: DesignNode) {
+  if (!node.instance?.overrides || !node.strokes?.length) return false
+  const keys = Object.keys(node)
+  return keys.indexOf('instance') < keys.indexOf('strokes')
+}
+
 // The full JSON already crosses the port in bounded blocks. For compact
 // spellings, send a paint's data only there, never a second time in a row.
 // Search forward only. Escaped or reordered values can keep the normal clone.
@@ -150,19 +158,21 @@ function matchImages(
         ...(nextFills && { fills: nextFills }), ...(nextStrokes && { strokes: nextStrokes }),
       }
     }
-    const masked = mask(node.fills, node.strokes)
-    let copy = masked && { ...node, ...masked }
+    const trailingStrokes = overridesBeforeStrokes(node)
+    const masked = mask(node.fills, trailingStrokes ? undefined : node.strokes)
     const instance = node.instance
+    let overrides: NonNullable<typeof instance>['overrides'] | undefined
     if (instance?.overrides) {
-      let overrides: typeof instance.overrides | undefined
       for (const [ordinal, key] of Object.keys(instance.overrides).entries()) {
         const fields = instance.overrides[key]
         const changes = mask(fields?.fills, fields?.strokes, ordinal)
         if (changes) (overrides ??= { ...instance.overrides })[key] = { ...fields, ...changes }
       }
-      if (overrides) copy = { ...(copy ?? node), instance: { ...instance, overrides } }
     }
-    if (copy) rows.set(id, copy)
+    const strokes = trailingStrokes ? mask(undefined, node.strokes) : undefined
+    if (masked || overrides || strokes) {
+      rows.set(id, { ...node, ...masked, ...strokes, ...(instance && overrides && { instance: { ...instance, overrides } }) })
+    }
   }
   const last = slots.at(-1)
   // Count only exact matches, never escaped values or unrelated media.
@@ -177,6 +187,12 @@ function matchImages(
 
 const invalid = () => new Error('文档准备分批图片无效')
 
+// Direct fills always lead. The first override or direct stroke fixes
+// their order for this row. Neither group can resume after the other.
+function paintGroup(slot: InlineImage, overridesFirst: boolean | undefined) {
+  return slot.override ?? (overridesFirst && slot.field === 'strokes' ? Infinity : -1)
+}
+
 // Partition the decoded text as it arrives. Slicing a finished multi-byte
 // document would flatten it and retain the entire string behind each image.
 export function inlineImageReader(
@@ -188,6 +204,7 @@ export function inlineImageReader(
   const lengths: number[] = []
   let end = 0
   let previous: InlineImage | undefined
+  let overridesFirst: boolean | undefined
   for (const slot of slots) {
     if (!slot || Object.keys(slot).length !== (slot.override === undefined && !slot.style ? 5 : 6) ||
         (slot.style !== undefined && (slot.style !== true || slot.override !== undefined)) ||
@@ -200,8 +217,10 @@ export function inlineImageReader(
     end = slot.start + slot.length
     if (slot.style) continue
     if (previous && slot.row < previous.row) throw invalid()
+    if (slot.row !== previous?.row) overridesFirst = undefined
+    if (slot.override !== undefined || slot.field === 'strokes') overridesFirst ??= slot.override !== undefined
     if (previous && slot.row === previous.row) {
-      const before = previous.override ?? -1, current = slot.override ?? -1
+      const before = paintGroup(previous, overridesFirst), current = paintGroup(slot, overridesFirst)
       if (current < before || (current === before &&
           (slot.field === previous.field ? slot.index <= previous.index : slot.field === 'fills'))) throw invalid()
     }
@@ -290,6 +309,10 @@ export function inlineImageReader(
         if (slots[next].row !== ordinal) break
         const { field, index, override } = slots[next]
         if (override !== undefined) overrides ??= Object.values(node.instance?.overrides ?? {})
+        else if (overrides) {
+          if (!overridesBeforeStrokes(node)) throw invalid()
+          overrides = undefined // Only direct strokes can follow this transition.
+        }
         const entries = override === undefined ? node[field] : overrides?.[override]?.[field]
         if (!Array.isArray(entries)) throw invalid()
         const paint = field === 'fills' ? entries[index] : entries[index]?.paint
