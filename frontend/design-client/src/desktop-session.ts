@@ -2405,7 +2405,6 @@ export class DesktopSession {
     if (result.status === 'cancelled') return false
     if (result.status !== 'ok') return this.failed(result)
     this.assertFile(result)
-    // Only the exact submitted bytes were acknowledged. A newer edit remains dirty.
     this.handle = result.handle
     this.displayName = result.displayName
     this.externalChangedDocuments.delete(document.id); this.sourceMissing.delete(document.id)
@@ -2414,21 +2413,21 @@ export class DesktopSession {
       this.conflict = false
       this.conflictSource = undefined
     }
-    // Only the exact submitted snapshot may clear dirty bookkeeping. An edit
-    // arriving while the write was in flight stays dirty for the next save.
     const changedSinceCapture = this.generation !== snapshotGeneration || this.currentDocument.id !== document.id || hasPendingEdits(this.editor)
     if (this.bridge.source) {
       this.releaseSourceBinding(document.id, result.handle)
       this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName, ...(result.sourceKey ? { sourceKey: result.sourceKey } : {}) })
       this.applyReadonly(document.id, undefined)
       this.sourceSavedText.set(document.id, encoding)
-      if (!changedSinceCapture) {
+      // An unbound edit or an undo to the old file may have no dirty flag yet.
+      if (changedSinceCapture) this.sourceDirtyDocuments.add(document.id)
+      else {
         this.sourceDirtyDocuments.delete(document.id)
         this.editedDocuments.delete(document.id)
       }
     }
-    // Save As makes this working-copy draft reachable through its new file.
-    if (!changedSinceCapture) this.localDrafts.delete(document.id)
+    // Once bound, the new file's dirty flag owns close confirmation for later edits.
+    if (this.bridge.source || !changedSinceCapture) this.localDrafts.delete(document.id)
     if (!this.supportsWorkspace) {
       this.baselineGeneration = snapshotGeneration
       this.setBaselineText(encoding)

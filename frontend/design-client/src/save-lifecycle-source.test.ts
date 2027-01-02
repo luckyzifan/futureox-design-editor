@@ -387,6 +387,81 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+describe('#3226 Save As acknowledges only the submitted copy', () => {
+  const copy = { ...ok, handle: 'copy-handle', displayName: 'Copy.fd' }
+
+  async function beginSaveAs(f: ReturnType<typeof fixture>) {
+    f.rename('Submitted')
+    const reply = deferred<Awaited<ReturnType<DesktopBridge['saveDocument']>>>()
+    const save = vi.mocked(f.bridge.saveDocument)
+    save.mockImplementationOnce(() => reply.promise)
+    const saving = f.session.save(true)
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0].saveAs).toBe(true)
+    expect(JSON.parse(save.mock.calls[0][0].documentJson).name).toBe('Submitted')
+    return { reply, saving }
+  }
+
+  it('protects an edit made before the first disk binding even after SQLite autosaves it', async () => {
+    const f = fixture('cancel')
+    await f.session.start()
+    expect(await f.session.replace(blank('Library'))).toBe(true)
+    const id = f.editor.state.doc.id
+    const { reply, saving } = await beginSaveAs(f)
+    f.rename('Later edit')
+    reply.resolve(copy)
+    expect(await saving).toBe(true)
+    expect(f.rows.get(id)?.name).toBe('Later edit')
+    expect(f.session.status).toMatchObject({ dirty: false, sourceDirty: true, sourceName: 'Copy.fd' })
+    expect(f.session.workspaceSourceForTransfer()).toMatchObject({ handle: copy.handle, dirty: true })
+    expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id, dirty: true }))
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.confirm).toHaveBeenCalledWith('close')
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(await f.session.save()).toBe(true)
+    expect(f.source.save.mock.calls[0][0].handle).toBe(copy.handle)
+    expect(f.submit().name).toBe('Later edit')
+    expect(f.session.sourceDirty).toBe(false)
+  })
+
+  it.each([true, false])('undo matches the old file while Save As is pending (cancelled=%s)', async cancel => {
+    const f = fixture('cancel')
+    await f.session.start()
+    expect(await f.session.open()).toBe(true)
+    const { reply, saving } = await beginSaveAs(f)
+    vi.useFakeTimers()
+    f.editor.undo()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.editor.state.doc.name).toBe('On disk')
+    expect(f.session.sourceDirty).toBe(false)
+    reply.resolve(cancel ? cancelled : copy)
+    expect(await saving).toBe(!cancel)
+    expect(f.session.workspaceSourceForTransfer()).toMatchObject({
+      handle: cancel ? 'source-handle' : copy.handle, dirty: !cancel,
+    })
+    expect(await f.session.requestClose()).toBe(cancel)
+    expect(f.confirm).toHaveBeenCalledTimes(cancel ? 0 : 1)
+    expect(f.source.save).not.toHaveBeenCalled()
+  })
+
+  it('retires the draft prompt once undo returns to the submitted copy', async () => {
+    const f = fixture('cancel')
+    await f.session.start()
+    expect(await f.session.replace(blank())).toBe(true)
+    const { reply, saving } = await beginSaveAs(f)
+    f.rename('Later edit')
+    reply.resolve(copy)
+    expect(await saving).toBe(true)
+    expect(f.session.sourceDirty).toBe(true)
+    f.editor.undo()
+    expect(f.editor.state.doc.name).toBe('Submitted')
+    await vi.waitFor(() => expect(f.session.sourceDirty).toBe(false))
+    expect(await f.session.requestClose()).toBe(true)
+    expect(f.confirm).not.toHaveBeenCalled()
+    expect(f.store.trash).not.toHaveBeenCalled()
+  })
+})
+
 describe('#3226 active file save keeps the approved source and working-copy revision', () => {
   it.each(['changed', 'missing', 'readonly', 'externalLock', 'lease', 'edit'] as const)(
     'does not send a disk write after %s during the SQLite checkpoint', async event => {
