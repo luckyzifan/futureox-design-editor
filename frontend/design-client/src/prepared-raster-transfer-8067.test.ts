@@ -395,11 +395,24 @@ function heapSampler() {
   }
 }
 
-test.each([18, 72])('#8067 distinct raster keys share exact URIs within one FD (%i keys)', async count => {
+test.each([
+  { count: 18, mixed: 'none' },
+  { count: 72, mixed: 'none' },
+  { count: 72, mixed: 'archive' },
+  { count: 18, mixed: 'archive' },
+  { count: 18, mixed: 'inline' },
+  { count: 18, mixed: 'partial' },
+])('#8067 distinct raster keys share exact URIs within one FD ($count keys, companion: $mixed)', async ({ count, mixed }) => {
   const size = 18 * 1024 * 1024 / count
-  // Two same-length images differ only in the last credit. A third entry
-  // has the first image's payload but a different MIME type.
-  const image = (i: number) => uri(size - 4) + (i % 2 ? 'Aw==' : 'Ag==')
+  // A third entry has the first image's payload but a different MIME type.
+  // For the partial case, the second 320 KiB credit crosses a 512 KiB
+  // source boundary. Only its first slice matches the inline image.
+  const inline = mixed === 'inline' || mixed === 'partial'
+  const image = (i: number) => {
+    const value = uri(size - 4) + (i % 2 ? 'Aw==' : 'Ag==')
+    return mixed === 'partial' && i % 2 ? value.slice(0, 600000) + 'D' + value.slice(600001) : value
+  }
+  const companion = () => mixed === 'partial' ? image(0) : uri(size - 4) + 'AQ=='
   const gif = () => image(0).replace('image/png', 'image/gif')
   async function open() {
     const source = rows(count + 1)
@@ -409,10 +422,25 @@ test.each([18, 72])('#8067 distinct raster keys share exact URIs within one FD (
       source.nodes['row-' + i].fills = [{ ...paint('#ffffff', 'image'), image: key(i) }]
     }
     source.designSystem = { ...emptySystem(), rasterAssets: assets }
+    // The archive misses immediately, while the inline images exercise
+    // complete matches and mismatches in the middle or final credit.
+    if (mixed === 'archive') {
+      source.designSystem.sketchContainers = { sketchAssetImageBytes: { 'images/other.png': 'B'.repeat(size) } }
+    } else if (inline) {
+      const value = companion()
+      for (let i = 0; i < count; i++) {
+        source.nodes['row-' + i].fills.push({ ...paint('#ffffff', 'image'), image: value })
+      }
+    }
     const { header, stream } = send(source)
     try {
-      expect(stream.wire.parts).toHaveLength(count + 2)
-      expect(stream.inlineImages).toBeUndefined()
+      if (inline) {
+        expect(stream.text.fragments).toHaveLength(count + 2)
+        expect(stream.inlineImages).toHaveLength(count)
+      } else {
+        expect(stream.wire.parts).toHaveLength(count + 2)
+        expect(stream.inlineImages).toBeUndefined()
+      }
       expect(stream.sketchImages).toBeUndefined()
       await new Promise<void>((ok, fail) => receivePrepared(stream, header.prepared, ok, fail))
       expect(header.prepared.validatedJson === JSON.stringify(source)).toBe(true)
@@ -428,10 +456,17 @@ test.each([18, 72])('#8067 distinct raster keys share exact URIs within one FD (
     expect(doc.nodes['row-' + i].fills[0].image).toBe(key(i))
     expect(doc.designSystem!.rasterAssets![key(i)] === (i === count ? gif() : image(i))).toBe(true)
   }
+  if (mixed === 'archive') {
+    const archive = doc.designSystem?.sketchContainers?.sketchAssetImageBytes as Record<string, string>
+    expect(archive['images/other.png'] === 'B'.repeat(size)).toBe(true)
+  } else if (inline) {
+    const value = companion()
+    for (let i = 0; i < count; i++) expect(doc.nodes['row-' + i].fills[1].image === value).toBe(true)
+  }
   // Reading every string may flatten ropes. Keep the document alive across both samples.
   const inspected = await retained()
   expect(Object.keys(doc.designSystem!.rasterAssets!)).toHaveLength(count + 1)
-  const budget = 3 * size + 4 * 1024 * 1024
+  const budget = (mixed === 'none' ? 3 : 4) * size + 4 * 1024 * 1024
   expect.soft(initial - baseline).toBeLessThan(budget)
   expect(inspected - baseline).toBeLessThan(budget)
 })

@@ -264,12 +264,28 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
 
 // Match the payload only. Keep the incoming MIME type, using a constant
 // header so it cannot retain the first decoded raster block.
-function rasterReader(shared: SketchImageBlocks, length: number, first: string) {
+function rasterReader(shared: SketchImageBlocks, length: number, first: string, table?: SketchImageBlocks) {
   const header = EMBEDDED_RASTER_PREFIXES.find(value => first.startsWith(value))
   if (!header) return
-  const read = shared(length, header, 'raster')
-  if (read) return (piece: string, at: number) =>
-    read(at ? piece : piece.slice(header.length), at + piece.length === length)
+  const slices: string[] | undefined = table ? [] : undefined
+  const read = shared(length, header, 'raster', slices)
+  if (!read) return
+  let compare: ReturnType<SketchImageBlocks>
+  return (piece: string, at: number) => {
+    const last = at + piece.length === length
+    const payload = at ? piece : piece.slice(header.length)
+    const local = read(payload, last)
+    if (!slices || (last && local !== undefined)) return local
+    // The first credit matched a paint or archive member. Stream its exact
+    // slices into the table comparison without flattening the joined prefix.
+    // A first-credit miss still goes through the previous-document check.
+    if (!at && local !== undefined) compare = table?.(length, header, 'inline')
+    // A mismatch may follow a matching slice in this same credit. In that
+    // case compare the entire incoming piece exactly once.
+    if (local !== undefined && compare) for (const slice of slices) compare(slice, false)
+    slices.length = 0
+    return local ?? compare?.(payload, last)
+  }
 }
 
 // A slice of the previous URI would keep its entire backing string alive
@@ -375,10 +391,9 @@ export function receivePrepared(
   const rowImages = rowImageReader(stream.inlineImages?.some(slot => !slot.style) ?? false)
   const rasters: Record<string, string> = Object.create(null)
   let offset = 0, closed = false, reading = false
-  // Pasting across documents can give the same image several raster keys.
-  // Without an archive or inline paints, index complete URIs (including MIME)
-  // from this transfer only. Keep the previous document's fast path intact.
-  const tableBlocks = !shared && rasterCount > 1 ? base64Blocks() : undefined
+  // Pasting across documents can give the same image several raster keys,
+  // even in a file with unrelated inline paints or a Sketch archive.
+  const tableBlocks = rasterCount > 1 ? base64Blocks() : undefined
   const previous = rasterCount ? previousTable(lastRasters) : undefined
   let partial: { key: string; length: number; at: number; uri: string; read?: ReturnType<typeof rasterReader> } | undefined
   const close = () => {
@@ -489,7 +504,7 @@ export function receivePrepared(
         } else {
           // Comparing the old URI can flatten a whole multi-block image.
           // Prefer verified slices already owned by the opening document.
-          read = shared && rasterReader(shared, length, piece)
+          read = shared && rasterReader(shared, length, piece, tableBlocks)
           const local = read?.(piece, at)
           if (local !== undefined) uri = local
           else {

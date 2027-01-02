@@ -78,7 +78,9 @@ export function base64Blocks(initial?: Iterable<string>) {
     } else if (choices.size < maxAlternates) choices.set(key, blocks)
   }
   if (initial) for (const value of initial) remember(value.length, [value])
-  return (length: number, header = '', mode: 'whole' | 'inline' | 'raster' = 'whole') => {
+  return (
+    length: number, header = '', mode: 'whole' | 'inline' | 'raster' = 'whole', verifiedSlices?: string[],
+  ) => {
     const size = length - header.length
     // Ignore tiny payloads.
     if (size < minSampleUnits) return
@@ -117,7 +119,11 @@ export function base64Blocks(initial?: Iterable<string>) {
         if (!block.startsWith(piece.slice(at, at + count), offset)) return miss(last)
         // Every verified slice belongs to the current document. Reuse it
         // immediately so a late edit never requires copying the prefix.
-        if (mode === 'raster' && !last) credit += block.slice(offset, offset + count)
+        if (mode === 'raster' && !last) {
+          const slice = block.slice(offset, offset + count)
+          credit += slice
+          verifiedSlices?.push(slice)
+        }
         at += count
         offset += count
         if (offset === block.length) { index++; offset = 0 }
