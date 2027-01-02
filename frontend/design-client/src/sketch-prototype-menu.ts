@@ -5,10 +5,11 @@ import { interfacePreference } from './interface-preference'
 import type { DesignDocument } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeTransitionStyle } from './prototype'
 import { outerPrototypeFrame } from './prototype-flows'
+import { clearPrototypeExtendedKeyAt, directInteractionsOwnKeys } from './prototype-key-bindings'
 import { normalizePrototypeKey, setTriggerAndDelay } from './prototype-triggers'
 import { SKETCH_BACK_CURVES, sketchFlowOverlay, setSketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
-import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
+import { removeSketchNavigation, sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport, writeSketchViewport } from './sketch-prototype-viewport'
 import { sketchVisibility, setSketchVisibility } from './sketch-visibility'
 
@@ -29,10 +30,13 @@ export function isSketchPrototypeEdit(command: string): command is SketchPrototy
   return Object.hasOwn(entries, command)
 }
 
-export function setSketchTrigger(event: Interaction, trigger: Interaction['trigger']) {
+export function setSketchTrigger(doc: DesignDocument, id: string, event: Interaction, trigger: Interaction['trigger']) {
   setTriggerAndDelay(event, trigger, 500)
   if (trigger === 'key') event.key = normalizePrototypeKey(event.key) ?? 'Enter'
-  else delete event.key
+  else {
+    delete event.key
+    if (directInteractionsOwnKeys(doc, id)) clearPrototypeExtendedKeyAt(doc, id, doc.prototype?.interactions[id]?.indexOf(event) ?? -1)
+  }
   if (trigger !== 'while-hovering' && trigger !== 'while-pressing') delete event.endActions
 }
 
@@ -108,6 +112,10 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
   const pinned = ids.some(id => !editor.state.doc.nodes[id].fixedToViewport)
   const preserve = ids.some(id => !navigation(editor.state.doc, id).action?.transitionPreserveScroll)
   editor.change(entries[command][1], doc => {
+    if (command === 'sketch-remove-interaction') {
+      removeSketchNavigation(doc, ids)
+      return
+    }
     for (const id of ids) {
       const node = doc.nodes[id], { event, action } = navigation(doc, id)
       if (entries[command][0] === 'trigger') {
@@ -116,9 +124,9 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
       }
       switch (command) {
         case 'sketch-trigger-toggle':
-        case 'sketch-trigger-tap': setSketchTrigger(event!, 'click'); break
-        case 'sketch-trigger-hover': setSketchTrigger(event!, 'hover'); break
-        case 'sketch-trigger-press': setSketchTrigger(event!, 'mouse-down'); break
+        case 'sketch-trigger-tap': setSketchTrigger(doc, id, event!, 'click'); break
+        case 'sketch-trigger-hover': setSketchTrigger(doc, id, event!, 'hover'); break
+        case 'sketch-trigger-press': setSketchTrigger(doc, id, event!, 'mouse-down'); break
         case 'sketch-animation-instant': setSketchAnimation(action!, 'none'); break
         case 'sketch-animation-dissolve': setSketchAnimation(action!, 'dissolve'); break
         case 'sketch-animation-smart': setSketchAnimation(action!, 'smart'); break
@@ -162,16 +170,6 @@ export function editSketchPrototype(editor: Editor, command: SketchPrototypeEdit
         case 'sketch-visibility-both': {
           const trigger = command === 'sketch-visibility-press' ? 'press' : command === 'sketch-visibility-hover' ? 'hover' : 'both'
           setSketchVisibility(doc, id, { ...sketchVisibility(doc, id)!, trigger })
-          break
-        }
-        case 'sketch-remove-interaction': {
-          setSketchFlowOverlay(doc, node)
-          const interactions = doc.prototype!.interactions
-          event!.actions.splice(sketchNavigationIndex(event), 1)
-          if (!event!.actions.length && !event!.endActions?.length) {
-            interactions[id].splice(interactions[id].indexOf(event!), 1)
-            if (!interactions[id].length) delete interactions[id]
-          }
           break
         }
       }

@@ -34,7 +34,7 @@
     "host-inline-locale-branch": 9,
     "client-raw-kernel-binding-import": 65,
     "client-notify-without-status": 259,
-    "client-non-null-assertion": 1900,
+    "client-non-null-assertion": 1895,
     "client-empty-catch": 237,
     "client-quoted-kernel-error-code": 0,
     "test-vi-stub-global": 2042,

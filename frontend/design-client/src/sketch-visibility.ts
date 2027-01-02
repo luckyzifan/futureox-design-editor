@@ -1,4 +1,5 @@
 import type { DesignDocument } from './model'
+import { directInteractionsOwnKeys, remapPrototypeExtendedKeys } from './prototype-key-bindings'
 import type { Interaction } from './prototype'
 
 export type SketchVisibility = { mode: 'show' | 'hide' | 'toggle'; trigger: 'hover' | 'press' | 'both' }
@@ -25,7 +26,14 @@ export function sketchVisibility(doc: DesignDocument, id: string): SketchVisibil
 
 export function setSketchVisibility(doc: DesignDocument, id: string, rule?: SketchVisibility) {
   const prototype = doc.prototype ??= { interactions: {} }
-  const list = (prototype.interactions[id] ?? []).filter(event => !isSketchVisibility(id, event))
+  const events = prototype.interactions[id] ?? []
+  const list: Interaction[] = [], kept: number[] = []
+  for (const [index, event] of events.entries()) {
+    if (isSketchVisibility(id, event)) continue
+    list.push(event)
+    kept.push(index)
+  }
+  if (list.length !== events.length && directInteractionsOwnKeys(doc, id)) remapPrototypeExtendedKeys(doc, id, kept)
   if (rule) {
     if (doc.schemaVersion < 38) doc.schemaVersion = 38
     const triggers: Interaction['trigger'][] = rule.mode === 'toggle' ? ['click']

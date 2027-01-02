@@ -138,6 +138,14 @@ function ownedPrototypeInteractionList(doc: DesignDocument, nodeId: string): Int
   return doc.prototype?.interactions[nodeId]
 }
 
+// A materialized child or nonempty root override owns the binding map
+// even when the node also has direct interactions. Empty root overrides
+// fall back to the direct list, as in effectivePrototypeInteractions.
+export function directInteractionsOwnKeys(doc: DesignDocument, id: string) {
+  const owned = ownedPrototypeInteractionList(doc, id)
+  return owned === doc.prototype?.interactions[id] || (!doc.nodes[id]?.instanceOrigin && !owned?.length)
+}
+
 /** Write a canonical key (base, gamepad, function/punctuation, or modifier combo)
  * onto `doc.prototype.interactions[nodeId][index]` while guaranteeing that
  * `event.key` always satisfies Rust `validate_document_json`. */

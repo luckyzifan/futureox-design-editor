@@ -6,7 +6,7 @@ import { setSketchAnimation, setSketchTrigger, sketchPrototypeLabels } from './s
 import { SketchScrollControls } from './SketchScrollControls'
 import { autoLinkLabel, isSketchAutoLink } from './sketch-auto-link'
 import { isSketchVisibility, sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
-import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, ensureSketchOverlayTarget, isSketchStartFrame, setSketchStart, setSketchNavigation, sketchFrameTargets,
+import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, ensureSketchOverlayTarget, isSketchStartFrame, removeSketchInteraction, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
 import { outerPrototypeFrame } from './prototype-flows'
 import './sketch-prototyping.css'
@@ -19,10 +19,8 @@ import { PrototypeSpringEditor } from './PrototypeSpringEditor'
 import { springDurationPreview } from './prototype-spring-physics'
 import { isPointerDelayTrigger, prototypeRecordedKey } from './prototype-triggers'
 import {
-  clearPrototypeExtendedKeyAt,
   formatPrototypeKeyDisplay,
   resolvePrototypeInteractionKey,
-  shiftPrototypeExtendedKeysAfterRemove,
   writePrototypeInteractionKey,
 } from './prototype-key-bindings'
 import { PrototypeKeyModifierChips } from './prototype-presentation-controls'
@@ -282,13 +280,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
     if (at < 0) return
     event.actions.splice(at, 1)
     if (!event.actions.length && !event.endActions?.length) {
-      const interactions = draft.prototype?.interactions
-      const list = interactions?.[id]
-      if (list) {
-        const eventAtList = list.indexOf(event)
-        if (eventAtList >= 0) list.splice(eventAtList, 1)
-        if (!list.length) delete interactions[id]
-      }
+      removeSketchInteraction(draft, id, event)
       if (draft.prototype && !Object.keys(draft.prototype.interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
         delete draft.prototype
     }
@@ -489,15 +481,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       const node = draft.nodes[id]
       if (!node || node.locked || !existing || !draft.prototype) return
       const interactions = draft.prototype.interactions
-      const list = interactions[id]
-      if (!list) return
-      const at = list.indexOf(existing)
-      if (at >= 0) {
-        list.splice(at, 1)
-        shiftPrototypeExtendedKeysAfterRemove(draft, id, at)
-      }
       if (navigationAction(existing)) setSketchFlowOverlay(draft, node)
-      if (!list.length) delete interactions[id]
+      removeSketchInteraction(draft, id, existing)
       if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
         delete draft.prototype
     })
@@ -590,14 +575,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         if (selected === mixed) return
         update('修改交互', (draft, event, id) => {
           setSketchNavigation(draft, [id], selected === previous || selected === automatic ? null : selected, selected === automatic, event)
-          if (!floating && !selected && event && !event.actions.length) {
-            const interactions = draft.prototype?.interactions
-            const list = interactions?.[id]
-            if (!interactions || !list) return
-            const at = list.indexOf(event)
-            if (at >= 0) list.splice(at, 1)
-            if (!list.length) delete interactions[id]
-          }
+          if (!floating && !selected && event && !event.actions.length && !event.endActions?.length)
+            removeSketchInteraction(draft, id, event)
         })
       }}>
       {target === mixed && <option value={mixed} disabled>{english ? 'Mixed' : '混合'}</option>}
@@ -641,12 +620,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           const link = draft.nodes[id]
           if (toggle || sketchFlowOverlay(draft, link)?.toggle)
             setSketchFlowOverlay(draft, link, { ...sketchFlowOverlay(draft, link), toggle })
-          setSketchTrigger(event, next)
-          if (next !== 'key') {
-            const list = draft.prototype?.interactions[id]
-            const idx = list ? list.indexOf(event) : -1
-            if (idx >= 0) clearPrototypeExtendedKeyAt(draft, id, idx)
-          }
+          setSketchTrigger(draft, id, event, next)
         })
       }}>
       {commonTrigger === mixed && <option value={mixed} disabled>{english ? 'Mixed' : '混合'}</option>}
@@ -855,11 +829,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             if (!current) return
             const idx = visibilityIndex(current)
             if (idx >= 0) current.actions.splice(idx, 1)
-            if (!current.actions.length) {
-              const at = list.indexOf(current)
-              if (at >= 0) list.splice(at, 1)
-              if (!list.length) delete interactions[id]
-            }
+            if (!current.actions.length && !current.endActions?.length) removeSketchInteraction(draft, id, current)
             return
           }
           if (!draft.nodes[selected]) return

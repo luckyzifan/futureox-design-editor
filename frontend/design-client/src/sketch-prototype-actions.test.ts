@@ -1,10 +1,16 @@
 import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
+import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
+import { effectivePrototypeInteractions, type Interaction } from './prototype'
+import { readPrototypeExtendedKey, writePrototypeInteractionKey } from './prototype-key-bindings'
+import { editSketchPrototype } from './sketch-prototype-menu'
+import { setSketchVisibility } from './sketch-visibility'
+import { interfacePreference } from './interface-preference'
 import { Editor } from './engine'
-import { blank, node, type DesignDocument } from './model'
+import { blank, node, validateDocument, type DesignDocument } from './model'
 import {
   canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart,
-  convertSelectionToHotspot, removePrototypeLinks, setPrototypeStart, sketchPreviewFrames, sketchPreviewStart,
+  convertSelectionToHotspot, removePrototypeLinks, removeSketchNavigation, setPrototypeStart, sketchPreviewFrames, sketchPreviewStart,
 } from './sketch-prototype-actions'
 
 function fixture() {
@@ -420,4 +426,91 @@ test('A non-frame layer inside an existing frame still rejects direct linking', 
   doc.pages[0].children = [home.id]
   expect(() => setSketchNavigation(doc, [source.id], inner.id)).toThrow('无效的目标画框')
   expect(doc.pages[0].children).toEqual([home.id])
+})
+
+test.each(['wire', 'menu', 'visibility', 'clear'])('#6673 Sketch %s edits keep extended keys on their original actions', mode => {
+  const { editor, button, frame, other } = fixture()
+  const id = button.id
+  function keys(doc: DesignDocument) {
+    return effectivePrototypeInteractions(doc, id).filter(event => event.trigger === 'key')
+      .map(event => [event.key, event.actions[0].target])
+  }
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    if (mode === 'visibility') editor.reparent(id, frame.id)
+    editor.select([id])
+    editor.change('Setup', doc => {
+      doc.schemaVersion = 42
+      doc.prototype = { startNode: frame.id, interactions: {} }
+      if (mode === 'visibility') setSketchVisibility(doc, id, { mode: 'show', trigger: 'both' })
+      const events: Interaction[] = doc.prototype.interactions[id] ??= []
+      if (mode !== 'visibility') events.push({ trigger: 'click', actions: [{ kind: 'navigate', target: frame.id }] })
+      events.push(
+        { trigger: 'key', key: 'K', actions: [{ kind: 'navigate', target: other.id }] },
+        { trigger: 'key', key: 'G', actions: [{ kind: 'navigate', target: frame.id }] },
+      )
+      writePrototypeInteractionKey(doc, id, events.length - 2, 'Cmd+K')
+    })
+    const before = editor.authoredDocument
+    const expected = [['Cmd+K', other.id], ['G', frame.id]]
+    expect(keys(before)).toEqual(expected)
+    if (mode === 'menu') editSketchPrototype(editor, 'sketch-remove-interaction')
+    if (mode === 'wire') editor.change('Disconnect', doc => { removeSketchNavigation(doc, [id]) })
+    if (mode === 'visibility') editSketchPrototype(editor, 'sketch-visibility-toggle')
+    if (mode === 'clear') expect(removePrototypeLinks(editor)).toBe(true)
+    const after = editor.authoredDocument
+    const remaining = mode === 'clear' ? [] : expected
+    expect(keys(after)).toEqual(remaining)
+    expect(after.prototype?.interactions[id]?.length ?? 0).toBe(mode === 'clear' ? 0 : mode === 'visibility' ? 3 : 2)
+    expect(readPrototypeExtendedKey(after, id, 1)).toBeUndefined()
+    expect(readPrototypeExtendedKey(after, id, 2)).toBeUndefined()
+    const reopened = validateDocument(decodeDocumentBinary(encodeDocumentBinary(after)))
+    expect(keys(reopened)).toEqual(remaining)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    editor.redo()
+    expect(editor.authoredDocument).toEqual(after)
+  } finally { interfacePreference.reset(); editor.dispose() }
+})
+
+test('#6673 Sketch changes only the removed trigger and keeps a surviving multi-action key', () => {
+  const { editor, button, frame, other } = fixture()
+  const id = button.id
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.select([id])
+    editor.change('Setup', doc => {
+      doc.schemaVersion = 42
+      doc.prototype = { interactions: { [id]: [
+        { trigger: 'key', key: 'K', actions: [{ kind: 'navigate', target: frame.id }, { kind: 'back' }] },
+        { trigger: 'key', key: 'G', actions: [{ kind: 'navigate', target: other.id }] },
+      ] } }
+      writePrototypeInteractionKey(doc, id, 0, 'Cmd+K')
+      writePrototypeInteractionKey(doc, id, 1, 'Ctrl+Shift+G')
+    })
+    editSketchPrototype(editor, 'sketch-remove-interaction')
+    expect(effectivePrototypeInteractions(editor.authoredDocument, id).map(event => event.key)).toEqual(['Cmd+K', 'Ctrl+Shift+G'])
+    expect(editor.authoredDocument.prototype?.interactions[id][0].actions).toEqual([{ kind: 'back' }])
+    editSketchPrototype(editor, 'sketch-trigger-hover')
+    expect(editor.authoredDocument.prototype?.interactions[id][0].trigger).toBe('hover')
+    expect(readPrototypeExtendedKey(editor.authoredDocument, id, 0)).toBeUndefined()
+    expect(readPrototypeExtendedKey(editor.authoredDocument, id, 1)).toBe('Ctrl+Shift+G')
+    editor.undo()
+    expect(readPrototypeExtendedKey(editor.authoredDocument, id, 0)).toBe('Cmd+K')
+  } finally { interfacePreference.reset(); editor.dispose() }
+})
+
+test('#6673 removing a direct Sketch link leaves active instance override keys alone', () => {
+  const doc = blank()
+  const owner = node('frame')
+  const target = node('frame')
+  const layer = node('rectangle')
+  for (const item of [owner, target, layer]) doc.nodes[item.id] = item
+  doc.pages[0].children = [owner.id, target.id, layer.id]
+  const event: Interaction = { trigger: 'key', key: 'G', actions: [{ kind: 'navigate', target: target.id }] }
+  layer.instance = { componentId: owner.id, propertyValues: {}, overrides: { $root: { prototypeInteractions: [event] } } }
+  doc.prototype = { interactions: { [layer.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: target.id }] }] } }
+  expect(writePrototypeInteractionKey(doc, layer.id, 0, 'Alt+G')).toBe(true)
+  expect(removeSketchNavigation(doc, [layer.id])).toBe(true)
+  expect(effectivePrototypeInteractions(doc, layer.id).map(item => item.key)).toEqual(['Alt+G'])
 })

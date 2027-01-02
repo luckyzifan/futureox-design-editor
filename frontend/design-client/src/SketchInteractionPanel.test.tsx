@@ -295,3 +295,43 @@ test('Sketch edits signed spring velocity and restores automatic duration withou
   await setNumber('阻尼', '25')
   expect(action().springParams).toEqual({ mass: 1, stiffness: 170, damping: 25, initialVelocity: -3.5 })
 })
+
+test.each(['链接到', '图层显隐动作'])('#6673 clearing %s preserves the next chord and plain key independently', async label => {
+  const { writePrototypeInteractionKey } = await import('./prototype-key-bindings')
+  const { effectivePrototypeInteractions } = await import('./prototype')
+  const id = rectangle.id
+  editor.change('Setup', doc => {
+    doc.schemaVersion = 42
+    const action = label === '链接到'
+      ? { kind: 'navigate' as const, target: frame.id }
+      : { kind: 'set-visibility' as const, target: frame.id, value: 'toggle' as const }
+    doc.prototype = { interactions: { [id]: [
+      { trigger: 'click', actions: [{ ...action }] },
+      { trigger: 'key', key: 'K', actions: [{ ...action }] },
+      { trigger: 'key', key: 'G', actions: [{ ...action }] },
+    ] } }
+    writePrototypeInteractionKey(doc, id, 1, 'Cmd+K')
+  })
+  const before = editor.authoredDocument
+  await render()
+  await setSelect(label, '')
+  expect(effectivePrototypeInteractions(editor.authoredDocument, id).map(event => event.key)).toEqual(['Cmd+K', 'G'])
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+})
+
+test('#6673 clearing the start action keeps a maintained trigger and its end action', async () => {
+  const id = rectangle.id
+  editor.change('Setup', doc => {
+    doc.schemaVersion = 42
+    doc.prototype = { interactions: { [id]: [{
+      trigger: 'while-hovering', actions: [{ kind: 'navigate', target: frame.id }],
+      endActions: [{ kind: 'set-visibility', target: frame.id, value: 'show' }],
+    }] } }
+  })
+  await render()
+  await setSelect('链接到', '')
+  expect(editor.authoredDocument.prototype?.interactions[id]?.[0]).toMatchObject({
+    trigger: 'while-hovering', actions: [], endActions: [{ kind: 'set-visibility', target: frame.id, value: 'show' }],
+  })
+})

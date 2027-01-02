@@ -1,4 +1,5 @@
 import { sketchFlowOverlay, sketchOverlay, setSketchFlowOverlay, setSketchOverlay } from './sketch-overlay'
+import { clearAllPrototypeExtendedKeys, directInteractionsOwnKeys, shiftPrototypeExtendedKeysAfterRemove } from './prototype-key-bindings'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { isProtectedPage, realPages } from './fig-document'
@@ -154,7 +155,10 @@ export function removePrototypeLinks(editor: Editor) {
     const prototype = draft.prototype
     for (const id of ids) {
       if (isEffectivelyLocked(draft, id, draftParents)) continue
-      if (prototype?.interactions[id]) delete prototype.interactions[id]
+      if (prototype?.interactions[id]) {
+        if (directInteractionsOwnKeys(draft, id)) clearAllPrototypeExtendedKeys(draft, id)
+        delete prototype.interactions[id]
+      }
       const layer = draft.nodes[id]
       if (layer && sketchFlowOverlay(draft, layer)) setSketchFlowOverlay(draft, layer)
     }
@@ -168,6 +172,19 @@ export function isSketchStartFrame(doc: DesignDocument, id: string) {
   const layer = doc.nodes[id]
   if (!layer || layer.kind !== 'frame' || layer.componentSet || layer.instance || layer.instanceOrigin || isSketchHotspot(doc, layer) || sketchOverlay(doc, layer)) return false
   return doc.prototype?.startNode === id || !!doc.prototype?.flows?.some(flow => flow.startNode === id)
+}
+
+// Extended key metadata uses the original position in the unfiltered
+// list, including visibility events hidden from the interaction picker.
+export function removeSketchInteraction(doc: DesignDocument, id: string, event: Interaction) {
+  const interactions = doc.prototype?.interactions
+  const events = interactions?.[id]
+  if (!interactions || !events) return
+  const index = events.indexOf(event)
+  if (index < 0) return
+  if (directInteractionsOwnKeys(doc, id)) shiftPrototypeExtendedKeysAfterRemove(doc, id, index)
+  events.splice(index, 1)
+  if (!events.length) delete interactions[id]
 }
 
 /** Disconnect the primary navigation action without touching visibility or
@@ -185,11 +202,7 @@ export function removeSketchNavigation(doc: DesignDocument, ids: readonly string
     if (index < 0) continue
     event.actions.splice(index, 1)
     changed = true
-    if (!event.actions.length && !event.endActions?.length) {
-      const at = events.indexOf(event)
-      if (at >= 0) events.splice(at, 1)
-      if (!events.length) delete prototype.interactions[id]
-    }
+    if (!event.actions.length && !event.endActions?.length) removeSketchInteraction(doc, id, event)
     const layer = doc.nodes[id]
     if (layer) setSketchFlowOverlay(doc, layer)
   }
