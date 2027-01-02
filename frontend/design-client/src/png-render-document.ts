@@ -38,41 +38,77 @@ function rasterKeys(table: Record<string, string>) {
 // A mixed FD can share the same string in memory but serialize it once per
 // paint. Reuse only existing, byte-identical stills in the PNG worker input.
 // Video posters must remain inline. No new keys or changes to the saved FD.
-function sharedRasterRows(document: DesignDocument, table: DesignSystem['rasterAssets']) {
+function sharedRasterPaints(document: DesignDocument, system: DesignSystem) {
+  const table = system.rasterAssets
   const updates: [string, DesignNode][] = []
-  if (!table) return updates
+  if (!table) return { updates, designSystem: system }
   // Raster-only documents do not need to hash their embedded payloads.
   let byUri: Map<string, string> | undefined
   let saved = 0
-  const shared = (paint: Paint) => {
-    if (paint.kind !== 'image' || paint.video !== undefined || !paint.image || paint.image.length <= IMAGE_COLLECTION_FLOOR) return
+  const shared = (paint: Paint | undefined) => {
+    if (paint?.kind !== 'image' || paint.video !== undefined || !paint.image || paint.image.length <= IMAGE_COLLECTION_FLOOR) return
     byUri ??= rasterKeys(table)
     const key = byUri.get(paint.image)
     if (!key) return
     saved += paint.image.length - key.length
     return { ...paint, image: key }
   }
+  const shareFills = (values: unknown) => {
+    if (!Array.isArray(values)) return
+    let fills: DesignNode['fills'] | undefined
+    for (let i = 0; i < values.length; i++) {
+      const paint = shared(values[i])
+      if (paint) (fills ??= values.slice())[i] = paint
+    }
+    return fills
+  }
+  const shareStrokes = (values: unknown) => {
+    if (!Array.isArray(values)) return
+    let strokes: DesignNode['strokes'] | undefined
+    for (let i = 0; i < values.length; i++) {
+      const paint = shared(values[i]?.paint)
+      if (paint) (strokes ??= values.slice())[i] = { ...values[i], paint }
+    }
+    return strokes
+  }
+  const shareInstance = (instance: DesignNode['instance']) => {
+    if (!instance?.overrides) return
+    let overrides: typeof instance.overrides | undefined
+    for (const key of Object.keys(instance.overrides)) {
+      const fields = instance.overrides[key]
+      const fills = shareFills(fields?.fills), strokes = shareStrokes(fields?.strokes)
+      if (!fills && !strokes) continue
+      overrides ??= { ...instance.overrides }
+      overrides[key] = { ...fields, ...(fills && { fills }), ...(strokes && { strokes }) }
+    }
+    if (overrides) return { ...instance, overrides }
+  }
   for (const id of projectedIds(document)) {
     const row = projectedNode(document, id)
-    let fills: DesignNode['fills'] | undefined, strokes: DesignNode['strokes'] | undefined
-    for (let i = 0; i < row.fills.length; i++) {
-      const paint = shared(row.fills[i])
-      if (paint) (fills ??= row.fills.slice())[i] = paint
+    const fills = shareFills(row.fills), strokes = shareStrokes(row.strokes), instance = shareInstance(row.instance)
+    if (fills || strokes || instance) {
+      updates.push([id, { ...row, ...(fills && { fills }), ...(strokes && { strokes }), ...(instance && { instance }) }])
     }
-    for (let i = 0; i < row.strokes.length; i++) {
-      const paint = shared(row.strokes[i].paint)
-      if (paint) (strokes ??= row.strokes.slice())[i] = { ...row.strokes[i], paint }
-    }
-    if (fills || strokes) updates.push([id, { ...row, fills: fills ?? row.fills, strokes: strokes ?? row.strokes }])
   }
-  return saved > DIRECT_IMAGE_UNITS ? updates : []
+  let styles: DesignSystem['styles'] | undefined
+  for (const key in system.styles) {
+    if (!Object.hasOwn(system.styles, key)) continue
+    const style = system.styles[key]
+    if (style?.kind !== 'paint') continue
+    const value = shareFills(style.value), strokes = shareStrokes(style.strokes)
+    if (!value && !strokes) continue
+    styles ??= { ...system.styles }
+    styles[key] = { ...style, ...(value && { value }), ...(strokes && { strokes }) }
+  }
+  // Count exact matches across all three locations before publishing any changes.
+  if (saved <= DIRECT_IMAGE_UNITS) return { updates: [], designSystem: system }
+  return { updates, designSystem: styles ? { ...system, styles } : system }
 }
 
 export function pngRenderDocument(document: DesignDocument): DesignDocument {
   const system = document.designSystem
   if (!system || !immutableDocument(document)) return document
-  const designSystem = withoutLargeArchive(system)
-  const updates = sharedRasterRows(document, system.rasterAssets)
+  const { updates, designSystem } = sharedRasterPaints(document, withoutLargeArchive(system))
   if (system === designSystem && !updates.length) return document
   if (pagedDocument(document)) {
     const root = projectionRoot(document)

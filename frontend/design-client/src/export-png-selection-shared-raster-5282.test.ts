@@ -235,7 +235,72 @@ test('#8080 only identical inline stills share existing raster keys in the immut
   }
 })
 
-test('#8080 a mixed paged FD sends one raster to the PNG worker and matches the unmodified software render', async () => {
+test('#8080 small style and override savings preserve the original snapshot', () => {
+  const doc = blank()
+  const uri = 'data:image/png;base64,' + 'A'.repeat(1024 * 1024)
+  const image = { ...paint('#ffffff', 'image'), image: uri }
+  const fills = Array.from({ length: 8 }, () => image)
+  const item = node('frame')
+  item.instance = { componentId: 'master', propertyValues: {}, overrides: { child: { fills } } }
+  doc.nodes[item.id] = item
+  doc.pages[0].children = [item.id]
+  doc.designSystem = { ...emptySystem(), rasterAssets: { [RASTER_KEY]: uri },
+    styles: { photo: { kind: 'paint', name: 'Photo', value: fills } } }
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  expect(pngRenderDocument(doc)).toBe(doc)
+})
+
+test.each(['style', 'override', 'combined'])('#8080 share large matching %s paints without changing other fields', mode => {
+  const doc = blank()
+  doc.schemaVersion = 38
+  const uri = 'data:image/png;base64,' + 'A'.repeat(1024 * 1024)
+  const image = { ...paint('#ffffff', 'image'), image: uri, opacity: 0.7 }
+  const different = { ...image, image: uri.slice(0, -4) + 'CAAA' }
+  const poster = { ...image, video: 'data:video/mp4;base64,AA==' }
+  const count = mode === 'combined' ? 5 : 9
+  const fills = [different, ...Array.from({ length: count }, () => image), poster]
+  const strokes = Array.from({ length: count }, () => ({ ...stroke(), paint: image }))
+  const item = node('frame')
+  const other = { name: 'Unchanged' }
+  const fields = { fills, strokes, visible: true }
+  const style = { kind: 'paint' as const, name: 'Photo', value: fills, strokes }
+  const system = emptySystem()
+  system.rasterAssets = { [RASTER_KEY]: uri }
+  system.styles.solid = { kind: 'paint', name: 'Solid', value: [paint('#123456')] }
+  if (mode !== 'override') system.styles.photo = style
+  if (mode !== 'style') item.instance = { componentId: 'master', propertyValues: {}, overrides: { child: fields, other } }
+  doc.designSystem = system
+  doc.nodes[item.id] = item
+  doc.pages[0].children = [item.id]
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  const snapshot = pngRenderDocument(doc)
+  expect(snapshot).not.toBe(doc)
+  expect(immutableDocument(snapshot)).toBe(true)
+  expect(snapshot.designSystem!.rasterAssets).toBe(system.rasterAssets)
+  expect(snapshot.designSystem!.styles.solid).toBe(system.styles.solid)
+  const check = (values: unknown, borders: unknown) => {
+    const paints = values as typeof fills
+    expect(paints[0]).toBe(different)
+    expect(paints.at(-1)).toBe(poster)
+    expect(paints.slice(1, -1)).toEqual(Array(count).fill({ ...image, image: RASTER_KEY }))
+    expect((borders as typeof strokes).map(s => s.paint.image)).toEqual(Array(count).fill(RASTER_KEY))
+  }
+  if (mode !== 'override') {
+    const projected = snapshot.designSystem!.styles.photo
+    check(projected.value, projected.strokes)
+    expect(system.styles.photo).toBe(style)
+  } else expect(snapshot.designSystem).toBe(system)
+  if (mode !== 'style') {
+    const overrides = snapshot.nodes[item.id].instance!.overrides
+    check(overrides.child.fills, overrides.child.strokes)
+    expect(overrides.child.visible).toBe(true)
+    expect(overrides.other).toBe(other)
+    expect(item.instance!.overrides.child).toBe(fields)
+  } else expect(snapshot.nodes[item.id]).toBe(item)
+  expect(image.image === uri).toBe(true)
+})
+
+test.each([false, true])('#8080 paged PNG sends one raster and matches software output (styles and overrides: %s)', async nested => {
   installEnvironment()
   const pixels = new Uint8Array(256 * 256 * 4)
   let seed = 37
@@ -248,10 +313,21 @@ test('#8080 a mixed paged FD sends one raster to the PNG worker and matches the 
   doc.schemaVersion = 38
   doc.designSystem = { ...emptySystem(), rasterAssets: { [RASTER_KEY]: uri } }
   doc.pages.push({ ...doc.pages[0], id: crypto.randomUUID(), name: 'Other', children: [] })
+  const master = node('frame', 4, 4, 32, 32)
+  master.component = { variants: {}, properties: {} }
   for (let i = 0; i < 512; i++) {
-    const item = node('rectangle', 4, 4, 32, 32)
-    if (i <= 50) item.fills = [{ ...paint('#ffffff', 'image'), image: i === 50 ? RASTER_KEY : uri }]
-    doc.pages[i === 0 ? 0 : 1].children.push(item.id)
+    const item = nested && i === 511 ? master : node(nested && i % 2 === 0 ? 'frame' : 'rectangle', 4, 4, 32, 32)
+    if (i <= 50) item.fills = [{ ...paint('#ffffff', 'image'), image: nested || i === 50 ? RASTER_KEY : uri }]
+    if (nested && i < 36) {
+      const fills = [{ ...paint('#ffffff', 'image'), image: uri }]
+      if (i % 2 === 0) item.instance = { componentId: master.id, propertyValues: {}, overrides: { $root: { fills } } }
+      else {
+        const style = 'photo' + i
+        doc.designSystem.styles[style] = { name: style, kind: 'paint', value: fills }
+        item.styleRefs = { fills: style }
+      }
+    }
+    doc.pages[i === 0 || (nested && i === 1) ? 0 : 1].children.push(item.id)
     doc.nodes[item.id] = item
   }
   const editor = new Editor(blank('Initial'))
