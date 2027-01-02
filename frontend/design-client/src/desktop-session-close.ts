@@ -1,3 +1,7 @@
+import type { DesktopBridge } from './desktop'
+import { nativeDesignJson } from './native-design-json'
+import { matchesRootDocumentId } from './replace-root-document-id'
+import { unwrapSourceError } from './source-error-text'
 import type { Editor } from './engine'
 import type { LeaveDecision, LeaveReason, WorkspaceTab } from './desktop-session'
 import type { DesignDocument } from './model'
@@ -5,6 +9,66 @@ import { hasPendingEdits, commitPendingEdits } from './pending-edits'
 
 export function notifySaveChanged(editor: Pick<Editor, 'notify'>) {
   editor.notify('保存期间设计有新修改，当前画布已保留；请再次保存')
+}
+
+// An inactive tab has no live editor snapshot. Its last acknowledged
+// SQLite revision is the only version the user can have approved here.
+export async function saveInactiveCopy(id: string, state: {
+  editor: Pick<Editor, 'notify'>
+  bridge: Pick<DesktopBridge, 'workspace' | 'source'>
+  revision?: number
+  handle?: string
+  blockedByReadonly(): boolean
+  changed: Set<string>
+  missing: ReadonlySet<string>
+  current(): boolean
+}): Promise<{ documentJson: string; displayName?: string } | undefined> {
+  const { editor, bridge, revision, handle } = state
+  if (!bridge.workspace || !state.current()) return
+  function stale() {
+    editor.notify('后台标签页的版本已变化或无法核实，请切换到该标签页确认后再保存。', {
+      key: 'saveFailedCanvasRetained',
+      error: 'The background tab version changed or could not be verified. Open that tab to review it before saving.',
+    })
+    return undefined
+  }
+  if (!Number.isSafeInteger(revision) || !revision || revision < 1) return stale()
+  const head = await bridge.workspace.open({ id })
+  if (!state.current()) return
+  if (head.status !== 'ok') {
+    if (head.status !== 'cancelled') {
+      const error = unwrapSourceError(head.message)
+      editor.notify(error, { key: 'saveFailedCanvasRetained', error })
+    }
+    return
+  }
+  if (head.id !== id || head.deleted || head.revision !== revision) return stale()
+  const documentJson = nativeDesignJson(head.documentJson)
+  if (!matchesRootDocumentId(documentJson, id)) return stale()
+  if (handle === undefined) return { documentJson }
+  if (!bridge.source?.save) return
+  function blocked() {
+    if (state.blockedByReadonly()) return true
+    if (!state.changed.has(id) && !state.missing.has(id)) return false
+    editor.notify('磁盘文件已变更。请重新加载，或另存为副本。', { key: 'diskFileChanged' })
+    return true
+  }
+  if (blocked()) return
+  const saved = await bridge.source.save({ handle, documentJson })
+  if (!state.current()) return
+  if (saved.status !== 'ok') {
+    if (saved.status === 'cancelled') return
+    // A failure on this binding must not block the visible document.
+    if (saved.code === 'CONFLICT') state.changed.add(id)
+    const error = unwrapSourceError(saved.message)
+    editor.notify(error, { key: 'saveFailedCanvasRetained', error })
+    return
+  }
+  if (blocked()) return
+  editor.notify(saved.warning
+    ? `设计已写入磁盘文件，但持久化确认有警告：${saved.warning}`
+    : '已保存到磁盘文件')
+  return { documentJson, displayName: saved.displayName }
 }
 
 export interface WindowCloseHost {

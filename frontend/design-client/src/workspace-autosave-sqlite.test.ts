@@ -155,3 +155,51 @@ test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('#3226 SQLite takeover de
   expect(await session.save()).toBe(true)
   expect(await request('workspace.open', { id: doc.id })).toMatchObject({ name: 'After takeover', revision: 2 })
 }, 20_000)
+
+test.skipIf(!process.env.FUTUREOX_BACKEND_TEST_BINARY)('#3226 a second SQLite writer cannot supply an inactive FD save', async () => {
+  const { request } = await testWorkspace()
+  const original = blank('Disk file'), other = blank('Other tab')
+  const workspace: WorkspaceBridge = {
+    list: p => request('workspace.list', p), revisions: p => request('workspace.revisions', p),
+    restore: p => request('workspace.restore', p), trash: p => request('workspace.trash', p),
+    open: p => request('workspace.open', p),
+    commit: p => request('workspace.commit', {
+      document: JSON.parse(p.documentJson), expectedRevision: p.expectedRevision, mutationId: p.mutationId,
+    }),
+  }
+  const writes: string[] = []
+  const bridge = {
+    workspace, version: 1, renderPolicy: { cpuOnly: true },
+    openDocument: async () => ({ status: 'ok', documentJson: JSON.stringify(original), handle: 'disk', displayName: 'Design.fd' }),
+    acceptDocument: async () => ({ status: 'ok' }),
+    source: { save: async ({ documentJson }: { documentJson: string }) => {
+      writes.push(documentJson)
+      return { status: 'ok', displayName: 'Design.fd' }
+    } },
+    readRecovery: async () => ({ status: 'cancelled' }), writeRecovery: async () => ({ status: 'ok' }),
+    clearRecovery: async () => ({ status: 'ok' }), setDirty: async () => {},
+  } as unknown as DesktopBridge
+  const editor = new Editor(blank())
+  cleanup.push(() => editor.dispose())
+  const session = new DesktopSession(bridge, editor, async () => {
+    const head = await request('workspace.open', { id: original.id })
+    expect(head.document.name).toBe('Confirmed edit')
+    const change = await request('workspace.commit', {
+      document: { ...head.document, name: 'Later version' }, expectedRevision: head.revision, mutationId: crypto.randomUUID(),
+    })
+    expect(change).toMatchObject({ status: 'ok', revision: head.revision + 1 })
+    return 'save'
+  })
+  cleanup.push(() => session.dispose())
+  await session.start()
+  expect(await session.open()).toBe(true)
+  editor.change('Rename', doc => { doc.name = 'Confirmed edit' })
+  expect(await request('workspace.commit', { document: other, expectedRevision: null, mutationId: crypto.randomUUID() }))
+    .toMatchObject({ status: 'ok' })
+  expect(await session.openWorkspace(other.id)).toBe(true)
+  expect(await session.closeWorkspaceTab(original.id)).toBe(false)
+  expect(writes).toHaveLength(0)
+  expect(editor.state.doc.id).toBe(other.id)
+  expect(session.workspaceSourceForTransfer(original.id)).toMatchObject({ handle: 'disk', dirty: true })
+  expect(await workspace.open({ id: original.id })).toMatchObject({ status: 'ok', name: 'Later version' })
+})

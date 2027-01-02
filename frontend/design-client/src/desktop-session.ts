@@ -45,7 +45,7 @@ import {
 } from './desktop-workspace-cache'
 import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, FileAccessNotice, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
-import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
+import { notifySaveChanged, runWindowClose, saveInactiveCopy, type WindowCloseHost } from './desktop-session-close'
 import { attachPageHideListener, buildPersistedWorkspaceSession, prunePersistedWorkspaceTab, readPersistedWorkspaceSession, resolveRestorableWorkspaceTabs, WorkspaceSessionScopeResolver, writePersistedWorkspaceSession } from './workspace-session-restore'
 import { LARGE_DOCUMENT_RECLAIM_BYTES, reclaimRendererIdleMemory } from './renderer-memory-reclaim'
 import type { DesktopStatus, LeaveDecision, LeaveReason } from './desktop-session-state'
@@ -133,9 +133,12 @@ export class DesktopSession {
     let discardDraft = false
     if (!options?.transferred && id !== this.currentDocument.id && this.tabNeedsConfirmation(id)) {
       if (this.active || this.closeSnapshot !== undefined) return false
-      const targetTab = this.tabsValue.find(t => t.id === id)
-      const decision = await this.promptLeave('tab', targetTab?.name)
-      if (decision === 'cancel') return false
+      const target = this.tabsValue.find(tab => tab.id === id)
+      if (!target) return false
+      const generation = this.generation, revision = this.workspaceHeads.get(id), binding = this.sourceBindings.get(id)
+      const decision = await this.promptLeave('tab', target.name)
+      if (decision === 'cancel' || !this.authorized(generation) || this.currentDocument.id === id ||
+          this.workspaceHeads.get(id) !== revision || this.sourceBindings.get(id) !== binding || !this.tabNeedsConfirmation(id)) return false
       if (decision === 'save') {
         const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(id))
         if (!saved) return false
@@ -200,6 +203,7 @@ export class DesktopSession {
     if (releaseBinding) this.releaseSourceBinding(id)
     else this.sourceBindings.delete(id)
     this.sourceSavedText.delete(id)
+    this.sourceMissing.delete(id)
     this.sourceDirtyDocuments.delete(id)
     this.externalChangedDocuments.delete(id)
     this.editedDocuments.delete(id)
@@ -351,34 +355,26 @@ export class DesktopSession {
     return this.workspaceHeads.has(this.currentDocument.id)
   }
   private async saveInactiveWorkspaceTab(id: string): Promise<boolean> {
-    const store = this.bridge.workspace
-    if (!store) return false
-    const head = await store.open({ id })
-    if (head.status !== 'ok') return head.status === 'cancelled' ? false : this.failed(head)
-    const binding = this.sourceBindings.get(id)
+    const binding = this.sourceBindings.get(id), revision = this.workspaceHeads.get(id)
+    const saved = await saveInactiveCopy(id, {
+      editor: this.editor, bridge: this.bridge, revision, handle: binding?.handle,
+      changed: this.externalChangedDocuments, missing: this.sourceMissing,
+      blockedByReadonly: () => {
+        const message = this.sourceReadonly.get(id)
+        if (message) this.editor.notify(message, { key: 'saveBlockedReadonlyFile' })
+        return !!message
+      },
+      current: () => !this.disposed && this.currentDocument.id !== id && this.tabNeedsConfirmation(id) &&
+        this.workspaceHeads.get(id) === revision && this.sourceBindings.get(id) === binding,
+    })
+    if (!saved) return false
     if (binding) {
-      const source = this.bridge.source
-      if (!source?.save) return false
-      const readonlyMessage = this.sourceReadonly.get(id); if (readonlyMessage) { this.editor.notify(readonlyMessage, { key: 'saveBlockedReadonlyFile' }); return false }
-      if (this.externalChangedDocuments.has(id)) { this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。', { key: 'diskFileChanged' }); return false }
-      const documentJson = nativeDesignJson(head.documentJson)
-      const saved = await source.save({ handle: binding.handle, documentJson })
-      if (saved.status === 'cancelled') return false
-      if (saved.status !== 'ok') return this.failed(saved)
-      this.sourceSavedText.set(id, { json: documentJson })
+      this.sourceSavedText.set(id, { json: saved.documentJson })
       if (saved.displayName) binding.displayName = saved.displayName
       this.sourceDirtyDocuments.delete(id)
-      this.externalChangedDocuments.delete(id)
-      this.editedDocuments.delete(id)
-      this.localDrafts.delete(id)
-      this.editor.notify(saved.warning
-        ? `设计已写入磁盘文件，但持久化确认有警告：${saved.warning}`
-        : '已保存到磁盘文件')
-      return true
-    }
+    } else this.editor.notify('已保存到本机文档库', { key: 'librarySaved' })
     this.localDrafts.delete(id)
     this.editedDocuments.delete(id)
-    this.editor.notify('已保存到本机文档库', { key: 'librarySaved' })
     return true
   }
   private workspacePending?: { documentJson: string; encoding: DocumentText; committedDocument?: DesignDocument; expectedRevision: number | null; mutationId: string; generation: number; id: string }
@@ -2839,8 +2835,12 @@ export class DesktopSession {
     if (store && revision !== undefined) {
       const result = await store.trash({ id, expectedRevision: revision, mutationId: crypto.randomUUID(), deleted: true })
       if (result.status !== 'ok') {
-        if (result.status !== 'cancelled') this.failed(result)
-        else this.editor.notify('没有删除草稿；当前设计已保留')
+        if (result.status === 'cancelled') this.editor.notify('没有删除草稿；当前设计已保留')
+        else if (this.currentDocument.id === id) this.failed(result)
+        else {
+          const error = unwrapSourceError(result.message)
+          this.editor.notify(error, { key: 'closeFailedDocumentRetained', error })
+        }
         return false
       }
       this.workspaceHeads.delete(id)

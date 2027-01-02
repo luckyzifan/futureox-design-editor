@@ -116,13 +116,23 @@ export function replaceRootDocumentId(
   nextId: string,
   options?: { canonical?: boolean },
 ): string | undefined {
-  if (typeof json !== 'string' || typeof nextId !== 'string' || !nextId.length) return undefined
+  if (typeof nextId !== 'string' || !nextId.length) return undefined
+  const span = rootIdSpan(json, expectedId, options?.canonical === true)
+  if (span) return json.slice(0, span.start) + JSON.stringify(nextId) + json.slice(span.end)
+}
+
+/** Check an already validated workspace payload without parsing another copy of the graph. */
+export function matchesRootDocumentId(json: string, id: string): boolean {
+  return !!id && !!rootIdSpan(json, id, false)
+}
+
+function rootIdSpan(json: string, expectedId: string | undefined, canonical: boolean) {
+  if (typeof json !== 'string') return undefined
   let pos = skipWhitespace(json, 0)
   if (pos >= json.length || json.charCodeAt(pos) !== 123) return undefined
   pos = skipWhitespace(json, pos + 1)
   if (pos >= json.length || json.charCodeAt(pos) === 125) return undefined
   let match: { start: number; end: number } | undefined
-  const canonical = options?.canonical === true
   while (pos < json.length) {
     if (json.charCodeAt(pos) !== 34) return undefined
     const keyEnd = skipJsonString(json, pos)
@@ -145,7 +155,7 @@ export function replaceRootDocumentId(
       if (typeof parsed !== 'string') return undefined
       if (expectedId !== undefined ? parsed !== expectedId : parsed.length === 0) return undefined
       match = { start: pos, end: valEnd }
-      if (canonical) return json.slice(0, pos) + JSON.stringify(nextId) + json.slice(valEnd)
+      if (canonical) return match
       pos = valEnd
     } else {
       pos = skipJsonValue(json, pos)
@@ -161,10 +171,8 @@ export function replaceRootDocumentId(
     if (sep === 125) {
       pos = skipWhitespace(json, pos + 1)
       if (pos !== json.length) return undefined
-      break
+      return match
     }
     return undefined
   }
-  if (!match) return undefined
-  return json.slice(0, match.start) + JSON.stringify(nextId) + json.slice(match.end)
 }

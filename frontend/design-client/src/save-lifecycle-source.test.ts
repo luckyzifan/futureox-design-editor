@@ -564,3 +564,123 @@ describe('#3226 disk adoption only acknowledges the version read', () => {
     expect(f.session.workspaceSourceForTransfer()).toMatchObject({ handle: 'reopened-handle', externalChanged: false })
   })
 })
+
+async function backgroundFile(decision: 'discard' | 'save' = 'save') {
+  const f = fixture(decision)
+  await f.session.start()
+  expect(await f.session.open()).toBe(true)
+  const id = f.editor.state.doc.id
+  f.rename('Confirmed edit')
+  const other = blank('Other design')
+  f.rows.set(other.id, { id: other.id, name: other.name, revision: 1, hash: 'next', updatedAt: 1, deleted: false, documentJson: JSON.stringify(other) })
+  expect(await f.session.openWorkspace(other.id)).toBe(true)
+  expect(f.source.save).not.toHaveBeenCalled()
+  expect(f.confirm).not.toHaveBeenCalled()
+  const head = f.rows.get(id)!
+  expect(head.name).toBe('Confirmed edit')
+  return { ...f, id, head, other: f.editor.state.doc.id }
+}
+
+describe('#3226 inactive tab close decisions', () => {
+  it.each(['tab', 'window'] as const)('does not save a later workspace revision on %s close', async mode => {
+    const f = await backgroundFile()
+    f.confirm.mockImplementationOnce(async () => {
+      const changed = { ...JSON.parse(f.head.documentJson), name: 'Later version' }
+      f.rows.set(f.id, { ...f.head, revision: f.head.revision + 1, name: changed.name, documentJson: JSON.stringify(changed) })
+      return 'save'
+    })
+    expect(await (mode === 'tab' ? f.session.closeWorkspaceTab(f.id) : f.session.requestClose())).toBe(false)
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(f.editor.state.doc.id).toBe(f.other)
+    expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id: f.id, dirty: true }))
+    expect(f.session.status.conflict).toBe(false)
+    expect(f.store.trash).not.toHaveBeenCalled()
+    expect(f.rows.get(f.id)?.name).toBe('Later version')
+  })
+
+  it.each(['wrong row', 'wrong content', 'deleted', 'missing file'])('preserves the original on %s', async mode => {
+    const f = await backgroundFile()
+    if (mode === 'wrong row') f.rows.set(f.id, { ...f.head, id: f.other })
+    if (mode === 'wrong content') f.rows.set(f.id, { ...f.head, documentJson: JSON.stringify(blank('Unrelated')) })
+    if (mode === 'deleted') f.rows.set(f.id, { ...f.head, deleted: true })
+    if (mode === 'missing file') f.session.noteFileAccess({ handle: 'source-handle', missing: true })
+    expect(await f.session.closeWorkspaceTab(f.id)).toBe(false)
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id: f.id, dirty: true }))
+    expect(f.editor.state.doc.id).toBe(f.other)
+  })
+
+  it.each(['save', 'discard'] as const)('ignores a stale %s after the target becomes active', async decision => {
+    const f = await backgroundFile(decision)
+    f.confirm.mockImplementationOnce(async () => {
+      expect(await f.session.openWorkspace(f.id)).toBe(true)
+      f.rename('New edit on the target')
+      return decision
+    })
+    expect(await f.session.closeWorkspaceTab(f.id)).toBe(false)
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(f.store.trash).not.toHaveBeenCalled()
+    expect(f.editor.state.doc.name).toBe('New edit on the target')
+    expect(f.session.sourceDirty).toBe(true)
+    expect(f.session.sourceNameFor(f.id)).toBe('Disk.fd')
+  })
+
+  it('keeps a source conflict on the inactive tab and allows the active file to save', async () => {
+    const f = await backgroundFile()
+    f.source.save.mockResolvedValueOnce({ status: 'conflict', code: 'CONFLICT', message: 'File changed' })
+    expect(await f.session.closeWorkspaceTab(f.id)).toBe(false)
+    expect(f.session.status.conflict).toBe(false)
+    expect(f.session.workspaceSourceForTransfer(f.id)).toMatchObject({ dirty: true, externalChanged: true })
+    expect(await f.session.closeWorkspaceTab(f.id)).toBe(false)
+    expect(f.source.save).toHaveBeenCalledTimes(1)
+    f.rename('Keep editing the other file')
+    expect(await f.session.save()).toBe(true)
+    expect(f.rows.get(f.other)?.name).toBe('Keep editing the other file')
+  })
+
+  it('does not clear a change notice received during the disk write', async () => {
+    const f = await backgroundFile()
+    f.source.save.mockImplementationOnce(async () => {
+      f.session.noteFileAccess({ handle: 'source-handle', changed: true })
+      return { ...ok, displayName: 'Disk.fd' }
+    })
+    expect(await f.session.closeWorkspaceTab(f.id)).toBe(false)
+    expect(f.session.workspaceSourceForTransfer(f.id)).toMatchObject({ dirty: true, externalChanged: true })
+    expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id: f.id, dirty: true }))
+  })
+
+  it('does not let a failed discard of a stale background copy block unrelated edits', async () => {
+    const f = await backgroundFile('discard')
+    vi.mocked(f.store.trash).mockResolvedValueOnce({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: 'Later revision' })
+    expect(await f.session.closeWorkspaceTab(f.id)).toBe(false)
+    expect(f.store.trash).toHaveBeenCalledWith(expect.objectContaining({ id: f.id, expectedRevision: f.head.revision }))
+    expect(f.session.status.conflict).toBe(false)
+    expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id: f.id, dirty: true }))
+    f.rename('Unrelated edit')
+    expect(await f.session.save()).toBe(true)
+    expect(f.rows.get(f.other)?.name).toBe('Unrelated edit')
+  })
+
+  it('requires a merged tab without a known revision to be viewed before saving its file', async () => {
+    const f = fixture('save')
+    await f.session.start()
+    const doc = blank('Merged file')
+    const handle = '10000000-0000-4000-8000-000000000099'
+    f.rows.set(doc.id, { id: doc.id, name: doc.name, revision: 2, hash: 'copy', updatedAt: 1, deleted: false, documentJson: JSON.stringify(doc) })
+    expect(f.session.addWorkspaceTabs([{ id: doc.id, name: doc.name, source: { handle, displayName: 'Merged.fd', dirty: true } }])).toBe(true)
+    expect(await f.session.closeWorkspaceTab(doc.id)).toBe(false)
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(await f.session.openWorkspaceAndWait(doc.id)).toBe(true)
+    expect(f.editor.state.doc.name).toBe(doc.name)
+    expect(await f.session.save()).toBe(true)
+    expect(f.source.save).toHaveBeenCalledWith(expect.objectContaining({ handle }))
+    expect(f.submit().id).toBe(doc.id)
+  })
+
+  it('saves the exact confirmed working copy before allowing window close', async () => {
+    const f = await backgroundFile()
+    expect(await f.session.requestClose()).toBe(true)
+    expect(f.source.save).toHaveBeenCalledTimes(1)
+    expect(f.submit()).toMatchObject({ id: f.id, name: 'Confirmed edit' })
+  })
+})
