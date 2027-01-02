@@ -382,4 +382,25 @@ test('#8066 same-hint Sketch images compare every byte even across different cre
   expect(read(b.slice(0, -1) + 'C', 31009, prefix)).toBeUndefined()
   expect(read('D' + b.slice(1), 8193)).toBeUndefined()
   expect(read(b, 8191, 'data:image/webp;base64,') === 'data:image/webp;base64,' + b).toBe(true)
+  // The first credit can end before the header hint. Split the middle
+  // band across credits, then re-read it with a different MIME prefix.
+  for (const byte of ['C', 'D', 'E']) {
+    const body = a.slice(0, 65532) + byte.repeat(16) + a.slice(65548)
+    expect(read(body, 8193)).toBeUndefined()
+    expect(read(body, 4097, prefix) === prefix + body).toBe(true)
+    const edited = body.slice(0, 72000) + 'F' + body.slice(72001)
+    expect(read(edited, 8192, prefix)).toBeUndefined()
+    expect(read(body, 65537) === body).toBe(true)
+  }
+})
+
+test('#8066 a full alternate index declines further reuse without displacing verified images', () => {
+  const catalogue = sketchImageBlocks()
+  const variants = Array.from('ABCDEFGHIJ', byte => 'A'.repeat(32768) + byte.repeat(8) + 'A'.repeat(32760))
+  const read = (data: string) => catalogue(data.length)!(data, true)
+  for (const value of variants) expect(read(value)).toBeUndefined()
+  // One primary and eight alternatives. A miss leaves the caller's own
+  // verified blocks intact, even if the same overflow image arrives again.
+  expect(read(variants[9])).toBeUndefined()
+  for (const value of variants.slice(0, 9)) expect(read(value) === value).toBe(true)
 })

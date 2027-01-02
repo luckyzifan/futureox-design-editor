@@ -324,21 +324,28 @@ test.each([size, 64 * 1024])('#8067 repeated images retain each MIME type, overr
 })
 
 test.each([
-  { size: 64 * 1024, count: 288, streamed: false },
-  { size: 1024 * 1024, count: 18, streamed: true },
-])('#8066/#8067 alternating images with a shared prefix retain two exact payloads (streamed: $streamed)', async ({ size, count, streamed }) => {
+  { size: 64 * 1024, count: 288, streamed: false, variants: 2 },
+  { size: 1024 * 1024, count: 18, streamed: true, variants: 2 },
+  { size: 64 * 1024, count: 288, streamed: false, variants: 4 },
+  { size: 1024 * 1024, count: 24, streamed: true, variants: 4 },
+])('#8066/#8067 alternating images with a shared prefix retain $variants exact payloads (streamed: $streamed)', async ({ size, count, streamed, variants }) => {
   const document = blank('Alternating images')
-  const prefix = 'data:image/png;base64,' + 'A'.repeat(size * 3 / 4)
-  const suffix = 'A'.repeat(size / 4 - 1)
-  const originals = [prefix + 'B' + suffix, prefix + 'C' + suffix]
+  // Two versions differing by a single late byte, or four equal-size
+  // panels with the same header and distinct interior bands.
+  const originals = variants === 2
+    ? ['B', 'C'].map(byte => 'data:image/png;base64,' + 'A'.repeat(size * 3 / 4) + byte + 'A'.repeat(size / 4 - 1))
+    : ['B', 'C', 'D', 'E'].map(byte => 'data:image/png;base64,' + 'A'.repeat(size / 2 - 128)
+      + byte.repeat(256) + 'A'.repeat(size / 2 - 128))
   for (let i = 0; i < count; i++) {
     const layer = row(i, '', 0)
     const fields = layer.instance?.overrides.$root ?? layer
     const value = i % 2 ? (fields.strokes as DesignNode['strokes'])[0].paint : (fields.fills as Paint[])[0]
-    value.image = originals[i % 2]
+    value.image = originals[i % variants]
     document.nodes[layer.id] = layer
     document.pages[0].children.push(layer.id)
   }
+  // Flatten the source ropes before measuring only the receiving side.
+  for (const original of originals) expect(original.endsWith('AAAA')).toBe(true)
   const heap = heapSampler()
   const start = await heap()
   const result = await transfer(document, streamed ? count : 0)
@@ -350,7 +357,7 @@ test.each([
   }
   const received = await heap() - start
   for (let i = 0; i < count; i++) {
-    expect(image(result.document.nodes[id(i)], i) === originals[i % 2]).toBe(true)
+    expect(image(result.document.nodes[id(i)], i) === originals[i % variants]).toBe(true)
   }
   const inspected = await heap() - start
   if (streamed) expect(result.validatedJson === JSON.stringify(document)).toBe(true)

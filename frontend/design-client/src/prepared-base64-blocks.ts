@@ -1,3 +1,5 @@
+import { mediaBodyHint } from './media-string-samples'
+
 export const minSampleUnits = 64 * 1024
 
 // Equal-size assets often share file headers. Pick a short interior hint
@@ -5,6 +7,7 @@ export const minSampleUnits = 64 * 1024
 // hint is never proof of equality, even if the lengths also match.
 const hintOffset = 8192
 const hintLength = 8
+const maxAlternates = 8
 function payloadHint(blocks: string[]) {
   let skip = hintOffset, hint = ''
   for (const block of blocks) {
@@ -52,7 +55,7 @@ export function base64Blocks(initial?: Iterable<string>) {
     byHeader.set(header, value)
     return value
   }
-  const alternates = new WeakMap<string[], string[]>()
+  const alternates = new WeakMap<string[], Map<number, string[]>>()
   function remember(size: number, blocks: string[], missed?: string[]) {
     const group = samples.get(size)
     if (!group) { samples.set(size, { first: blocks }); return }
@@ -63,9 +66,16 @@ export function base64Blocks(initial?: Iterable<string>) {
     // Only a failed full comparison can install an alternate. Prior-document
     // hits and header samples have not proved they differ from the primary.
     if (primary !== missed) return
-    const other = alternates.get(primary)
-    if (!other) alternates.set(primary, blocks)
-    else if (sameBlocks(other, blocks)) return other
+    // Probe just one additional candidate even if many different images
+    // have the same prefix. Cap the index per prefix and never replace an
+    // established match on a hint collision.
+    let choices = alternates.get(primary)
+    if (!choices) alternates.set(primary, choices = new Map())
+    const key = mediaBodyHint(size, blocks)
+    const other = choices.get(key)
+    if (other) {
+      if (sameBlocks(other, blocks)) return other
+    } else if (choices.size < maxAlternates) choices.set(key, blocks)
   }
   if (initial) for (const value of initial) remember(value.length, [value])
   return (length: number, header = '', mode: 'whole' | 'inline' | 'raster' = 'whole') => {

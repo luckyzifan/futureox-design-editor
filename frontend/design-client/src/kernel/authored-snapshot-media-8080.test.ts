@@ -139,6 +139,32 @@ test('#8080 alternating images with a shared prefix stay distinct without retain
   expect(retained).toBeLessThan(6 * 1024 * 1024)
 })
 
+test.each(['snapshot', 'patch'])('#8080 %s shares four repeated equal-size panels and preserves an unsampled edit', async kind => {
+  const heap = heapSampler()
+  const doc = blank('Panels')
+  const half = 512 * 1024
+  const images = ['B', 'C', 'D', 'E'].map(byte =>
+    'data:image/png;base64,' + 'A'.repeat(half - 128) + byte.repeat(256) + 'A'.repeat(half - 128))
+  const edited = images[0].slice(0, 400000) + 'F' + images[0].slice(400001)
+  const values = Array.from({ length: 24 }, (_, i) => i === 12 ? edited : images[i % 4])
+  for (const image of values) {
+    const layer = node('rectangle')
+    layer.fills = [photo(image)]
+    doc.pages[0].children.push(layer.id)
+    doc.nodes[layer.id] = layer
+  }
+  const wire = serializeDocumentJson(kind === 'snapshot' ? doc : { nodes: doc.nodes, fields: {} })
+  expect(wire.endsWith('}')).toBe(true)
+  const start = await heap()
+  const restored = kind === 'snapshot' ? readAuthoredSnapshot(wire) : readAuthoredPatch(wire)
+  const retained = await heap() - start
+  for (const [i, id] of doc.pages[0].children.entries()) {
+    expect(restored.nodes[id]?.fills[0].image === values[i]).toBe(true)
+  }
+  expect(wire.length).toBeGreaterThan(24 * 1024 * 1024)
+  expect(retained).toBeLessThan(9 * 1024 * 1024)
+})
+
 // A Sketch image can survive twice in the FD wire: one bare archive member
 // and one prefixed paint/raster. Keep the wire live and count only the decoded
 // snapshot or patch, using different sizes to exercise independent assets.
