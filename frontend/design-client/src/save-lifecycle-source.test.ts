@@ -387,6 +387,98 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+describe('#3226 active file save keeps the approved source and working-copy revision', () => {
+  it.each(['changed', 'missing', 'readonly', 'externalLock', 'lease', 'edit'] as const)(
+    'does not send a disk write after %s during the SQLite checkpoint', async event => {
+      const f = fixture('save')
+      await f.session.start()
+      expect(await f.session.open()).toBe(true)
+      f.rename('Approved')
+      const commit = vi.mocked(f.store.commit).getMockImplementation()!
+      vi.mocked(f.store.commit).mockImplementationOnce(async request => {
+        const result = await commit(request)
+        if (event === 'edit') f.rename('Later edit')
+        else if (event === 'lease') f.session.noteWorkspaceLease(false)
+        else f.session.noteFileAccess({ handle: 'source-handle', [event]: true })
+        return result
+      })
+      expect(await f.session.save()).toBe(false)
+      expect(f.source.save).not.toHaveBeenCalled()
+      expect(f.rows.get(f.editor.state.doc.id)?.name).toBe('Approved')
+      expect(f.editor.state.doc.name).toBe(event === 'edit' ? 'Later edit' : 'Approved')
+      expect(f.session.sourceDirty).toBe(true)
+      if (event === 'edit') {
+        expect(await f.session.save()).toBe(true)
+        expect(f.submit().name).toBe('Later edit')
+        expect(f.session.sourceDirty).toBe(false)
+      }
+    },
+  )
+
+  it.each(['changed', 'missing', 'readonly', 'externalLock'] as const)(
+    'a late successful disk reply cannot retire dirty edits or approve closing after %s', async event => {
+      const f = fixture('save')
+      await f.session.start()
+      expect(await f.session.open()).toBe(true)
+      f.rename('Keep this version')
+      const saved = deferred<Awaited<ReturnType<typeof f.source.save>>>()
+      f.source.save.mockImplementationOnce(() => saved.promise)
+      const closing = f.session.requestClose()
+      await vi.waitFor(() => expect(f.source.save).toHaveBeenCalledTimes(1))
+      expect(f.submit().name).toBe('Keep this version')
+      f.session.noteFileAccess({ handle: 'source-handle', [event]: true })
+      saved.resolve({ ...ok, displayName: 'Disk.fd' })
+      expect(await closing).toBe(false)
+      expect(f.session.closeReady).toBe(false)
+      expect(f.session.sourceDirty).toBe(true)
+      expect(f.rows.get(f.editor.state.doc.id)?.name).toBe('Keep this version')
+      expect(f.session.workspaceSourceForTransfer()).toMatchObject({ handle: 'source-handle', dirty: true })
+      expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id: f.editor.state.doc.id, dirty: true }))
+      expect(await f.session.save()).toBe(false)
+      expect(f.source.save).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each([false, true])('an undo to the old disk baseline stays dirty after a successful write (replaced %s)', async replaced => {
+    const f = fixture('cancel')
+    await f.session.start()
+    expect(await f.session.open()).toBe(true)
+    f.rename('Submitted version')
+    const reply = deferred<Awaited<ReturnType<typeof f.source.save>>>()
+    f.source.save.mockImplementationOnce(() => reply.promise)
+    const saving = f.session.save()
+    await vi.waitFor(() => expect(f.source.save).toHaveBeenCalledTimes(1))
+    expect(f.submit().name).toBe('Submitted version')
+    vi.useFakeTimers()
+    f.editor.undo()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.editor.state.doc.name).toBe('On disk')
+    if (replaced) f.session.noteFileAccess({ handle: 'source-handle', changed: true })
+    reply.resolve({ ...ok, displayName: 'Disk.fd' })
+    expect(await saving).toBe(!replaced)
+    expect(f.session.sourceDirty).toBe(true)
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.confirm).toHaveBeenCalledWith('close')
+    expect(f.session.sourceDirty).toBe(true)
+    expect(f.source.save).toHaveBeenCalledTimes(1)
+  })
+
+  it('unrelated changes and a writable notice do not reject the active save', async () => {
+    const f = fixture('save')
+    await f.session.start()
+    expect(await f.session.open()).toBe(true)
+    f.rename('Save normally')
+    f.source.save.mockImplementationOnce(async () => {
+      f.session.noteFileAccess({ handle: 'another-handle', changed: true, missing: true })
+      f.session.noteFileAccess({ handle: 'source-handle', readonly: false, externalLock: false })
+      return { ...ok, displayName: 'Disk.fd' }
+    })
+    expect(await f.session.save()).toBe(true)
+    expect(f.submit().name).toBe('Save normally')
+    expect(f.session.status).toMatchObject({ fileReadonly: false, externalChange: false, sourceDirty: false })
+  })
+})
+
 describe('#3226 disk adoption only acknowledges the version read', () => {
   it.each(['open', 'revert'] as const)('keeps edits made during %s acknowledgement dirty after SQLite autosave', async operation => {
     const f = fixture('cancel')

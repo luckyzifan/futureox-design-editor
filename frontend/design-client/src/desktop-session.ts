@@ -2342,30 +2342,29 @@ export class DesktopSession {
     this.publish()
     return true
   }
-  private async saveCurrent(saveAs = false) {
-    if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
-    if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存', { key: 'saveDuringDrag' }); return false }
-    if (!commitPendingEdits(this.editor)) return false
-    if (!saveAs && this.bridge.workspace && (this.workspaceWritable === false || this.workspaceWriteBlocked)) {
+  private canSaveInPlace() {
+    if (this.bridge.workspace && (this.workspaceWritable === false || this.workspaceWriteBlocked)) {
       this.editor.notify('另一个窗口正在编辑此设计。当前为只读，无法保存；请重新加载或接管编辑。', { key: 'saveBlockedObserver' })
       return false
     }
     const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
-    if (diskBound && !saveAs && this.fileReadonly) {
+    if (diskBound && this.fileReadonly) {
       this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingFile?.readonlyMessage || '此文件为只读或已锁定，请另存为副本')
       return false
     }
-    if (diskBound && !saveAs && this.fileMissing) { this.editor.notify('文件已从磁盘删除或移动。可另存为副本。', { key: 'diskFileChanged' }); return false }
-    if (diskBound && !saveAs && this.externalChange) {
+    if (diskBound && this.fileMissing) { this.editor.notify('文件已从磁盘删除或移动。可另存为副本。', { key: 'diskFileChanged' }); return false }
+    if (diskBound && this.externalChange) {
       this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。', { key: 'diskFileChanged' })
       return false
     }
-    // A document opened from disk keeps its working copy as the recovery layer,
-    // but an explicit Save writes the exact snapshot back to the source file.
-    if (!saveAs && this.sourceBindings.has(this.currentDocument.id) && this.bridge.source?.save) {
-      if (this.bridge.workspace && !(await this.persistCurrentWorkspace(this.operation === 'save'))) return false
-      return this.saveSource()
-    }
+    return true
+  }
+  private async saveCurrent(saveAs = false) {
+    if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
+    if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存', { key: 'saveDuringDrag' }); return false }
+    if (!commitPendingEdits(this.editor)) return false
+    if (!saveAs && !this.canSaveInPlace()) return false
+    if (!saveAs && this.sourceBindings.has(this.currentDocument.id) && this.bridge.source?.save) return this.saveSource()
     if (this.portableFile && !saveAs && !this.dirty) return true
     if (this.bridge.workspace && !saveAs && !this.portableFile) {
       const workspaceId = this.currentDocument.id, workspaceGeneration = this.generation
@@ -2450,33 +2449,41 @@ export class DesktopSession {
    * The host replaces the file atomically and reports a conflict instead of
    * overwriting an externally changed file; a failed write never counts as saved. */
   private async saveSource(): Promise<boolean> {
-    const source = this.bridge.source
-    if (!source?.save) return false
+    const source = this.bridge.source, id = this.currentDocument.id, binding = this.sourceBindings.get(id)
+    if (!source?.save || !binding) return false
+    const canvas = this.currentCanvas()
+    const available = () => !this.disposed && this.currentDocument.id === id &&
+      this.sourceBindings.get(id) === binding && this.canSaveInPlace()
+    const approved = () => {
+      if (!available()) return false
+      if (canvas()) return true
+      notifySaveChanged(this.editor)
+      return false
+    }
+    // Neither the SQLite checkpoint nor encoding can approve a newer edit for disk.
+    if (this.bridge.workspace && !(await this.persistCurrentWorkspace(this.operation === 'save'))) return false
+    if (!approved()) return false
     const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
-    if (this.disposed) return false
-    const binding = this.sourceBindings.get(document.id)
-    if (!binding) return false
-    let result: Awaited<ReturnType<NonNullable<DesktopBridge['source']>['save']>>
-    if (encoding.documentDeflate) {
-      result = await source.save({ handle: binding.handle, documentDeflate: encoding.documentDeflate })
-    } else {
-      const snapshot = await materializeDocumentJson(encoding)
-      if (this.disposed) return false
-      result = await source.save({ handle: binding.handle, documentJson: snapshot })
-    }
-    if (result.status === 'cancelled') return false
+    const payload = encoding.documentDeflate
+      ? { documentDeflate: encoding.documentDeflate }
+      : { documentJson: await materializeDocumentJson(encoding) }
+    if (!approved()) return false
+    const result = await source.save({ handle: binding.handle, ...payload })
+    if (this.disposed || result.status === 'cancelled') return false
     if (result.status !== 'ok') return this.failed(result)
-    // Only the exact submitted bytes reached the disk. A newer edit stays dirty to the source.
-    const changedSinceCapture = this.generation !== snapshotGeneration || this.currentDocument.id !== document.id || hasPendingEdits(this.editor)
-    if (this.sourceBindings.get(document.id) === binding) {
-      this.sourceSavedText.set(document.id, encoding)
-      if (!changedSinceCapture) {
-        this.sourceDirtyDocuments.delete(document.id)
-        this.editedDocuments.delete(document.id)
-        this.localDrafts.delete(document.id)
-      }
-      if (result.displayName) binding.displayName = result.displayName
+    if (this.sourceBindings.get(id) !== binding) return false
+    // Undo may have matched the old baseline while the host was replacing it.
+    const newer = this.generation !== snapshotGeneration || hasPendingEdits(this.editor)
+    if (newer) this.sourceDirtyDocuments.add(id)
+    // A newer file notice also invalidates that baseline for future undo checks.
+    if (!available()) { this.sourceSavedText.delete(id); this.publish(); return false }
+    this.sourceSavedText.set(id, encoding)
+    if (!newer) {
+      this.sourceDirtyDocuments.delete(id)
+      this.editedDocuments.delete(id)
+      this.localDrafts.delete(id)
     }
+    if (result.displayName) binding.displayName = result.displayName
     if (!this.supportsWorkspace) {
       this.baselineGeneration = snapshotGeneration
       this.setBaselineText(encoding)
