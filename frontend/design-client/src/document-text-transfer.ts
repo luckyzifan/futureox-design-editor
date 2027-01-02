@@ -144,8 +144,14 @@ export function receiveDocumentText(
     lengths = lengths.slice()
     lengths.splice(fragment, 1, ...inner)
   }
-  if (total <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts?.hasChunkedFace &&
-      (sketch?.imageUnits ?? 0) + inlineUnits <= DIRECT_IMAGE_UNITS) throw invalid()
+  // Only a mixed inline paint stream can also charge the exact ASCII
+  // span reserved for later raster credits on a short reply.
+  const imageUnits = (sketch?.imageUnits ?? 0) + inlineUnits
+  if (total <= DIRECT_DOCUMENT_TEXT_UNITS && !fonts?.hasChunkedFace && imageUnits <= DIRECT_IMAGE_UNITS) {
+    const rasterUnits = length - total
+    if (!inlineUnits || length > DIRECT_DOCUMENT_TEXT_UNITS || rasterUnits > DIRECT_IMAGE_UNITS ||
+        imageUnits + rasterUnits <= DIRECT_IMAGE_UNITS) throw invalid()
+  }
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const parts: string[] = []
   // Count at least one byte for each outstanding UTF-16 unit, including

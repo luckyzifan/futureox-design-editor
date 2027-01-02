@@ -244,7 +244,7 @@ test('#8067 reject a damaged paired thumbnail before publishing any style or row
 function mixedPaints(layerUnits: number, styleUnits: number, archiveUnits = 0) {
   const doc = blank('图层与样式')
   const system = doc.designSystem = emptySystem()
-  system.styles[styleKey] = {
+  if (styleUnits) system.styles[styleKey] = {
     name: '混合', kind: 'paint', value: [image(styleUnits / 2, 'F')],
     strokes: [{ ...stroke(), paint: image(styleUnits / 2, 'S') }],
   }
@@ -339,4 +339,82 @@ test('#8067 corrupt final style data cannot publish a mixed archive, row or styl
     expect(header.document.designSystem.sketchContainers.sketchAssetImageBytes).toEqual({})
     expect(header.document.designSystem.styles[styleKey].value[0].image.length).toBe(0)
   } finally { stream?.port.close() }
+})
+
+test.each([
+  { layer: 9, style: 0, archive: 0 },
+  { layer: 0, style: 9, archive: 0 },
+  { layer: 3, style: 3, archive: 3 },
+])('#8067 share one image allowance across rasters, $layer MiB rows, $style MiB styles and $archive MiB archive', async sizes => {
+  const { nodes, designSystem, ...rest } = mixedPaints(sizes.layer * big, sizes.style * big, sizes.archive * big)
+  const rasterAssets = { [raster]: uri(8 * big, 'R') }
+  const doc = { ...rest, designSystem: { rasterAssets, ...designSystem! }, nodes }
+  const json = JSON.stringify(doc)
+  const { stream, header } = send(doc, json)
+  try {
+    expect(header.validatedJson.length).toBe(0)
+    expect(stream.text.fragments).toHaveLength(2)
+    expect(stream.text.fragments.reduce((n: number, x: number) => n + x, 0)).toBe(json.length - 8 * big)
+    expect(stream.inlineImages?.length ?? 0).toBe(Number(!!sizes.layer) + (sizes.style ? 2 : 0))
+    expect(!!stream.sketchImages).toBe(!!sizes.archive)
+    expect(header.document.designSystem.rasterAssets).toEqual({})
+    if (sizes.style) expect(header.document.designSystem.styles[styleKey].value[0].image).toBe('')
+    const rows: number[] = []
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.block) rows.push(data.block[doc.pages[0].children[0]].fills[0].image.length)
+    })
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(rows).toEqual(sizes.layer ? [0] : [])
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+    expect(JSON.stringify(doc) === json).toBe(true)
+  } finally { stream.port.close() }
+})
+
+test.each(['limit', 'escaped raster', 'escaped layer', 'archive only'])(
+  '#8067 shared rasters require exact over-budget spans (%s)', async mode => {
+    const doc = mode === 'archive only' ? mixedPaints(0, 0, 8 * big) : mixedPaints(4 * big, 4 * big)
+    const size = (mode === 'limit' ? 8 : 9) * big
+    doc.designSystem!.rasterAssets = { [raster]: uri(size, 'R') }
+    const json = JSON.stringify(doc)
+    const start = json.indexOf(mode === 'escaped raster' ? '"rasterAssets":' : '"nodes":')
+    const wire = mode.startsWith('escaped')
+      ? json.slice(0, start) + json.slice(start).replace('image/png', 'image\\/png') : json
+    const { stream, header } = send(doc, wire)
+    try {
+      expect(stream.text).toBeUndefined()
+      expect(stream.wire).toBeUndefined()
+      expect(header.validatedJson === wire).toBe(true)
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      expect(JSON.stringify(header.document) === json).toBe(true)
+    } finally { stream.port.close() }
+  },
+)
+
+test('#8067 a false raster length cannot publish the mixed image stream', async () => {
+  const doc = mixedPaints(9 * big, 0)
+  doc.designSystem!.rasterAssets = { [raster]: uri(8 * big, 'R') }
+  const { header, stream } = send(doc)
+  try {
+    expect(stream.text?.fragments).toHaveLength(2)
+    stream.text.length++
+    await expect(new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))).rejects.toThrow(/分批/)
+    expect(header.validatedJson).toBe('')
+    expect(header.document.nodes).toEqual({})
+    expect(header.document.designSystem.rasterAssets).toEqual({})
+  } finally { stream.port.close() }
+})
+
+test.each(['at limit', 'rasters only', 'oversized gap'])('#8067 reject unqualified mixed text before granting credit (%s)', mode => {
+  const { port1, port2 } = new MessageChannel()
+  const document = { ...blank(), designSystem: { ...emptySystem(), rasterAssets: {} } }
+  const credit = vi.spyOn(port1, 'postMessage')
+  const text = { length: mode === 'at limit' ? 18 * big : 27 * big, fragments: [9 * big, big] }
+  const inlineImages = [{ row: 0, field: 'fills' as const, index: 0, start: 16, length: 8 * big }]
+  const stream = { port: port1, nodeCount: 1, rasterCount: 1, text,
+    ...(mode !== 'rasters only' && { inlineFragment: 0, inlineImages }) }
+  try {
+    expect(() => receivePrepared(stream, { document, validatedJson: '' }, vi.fn(), vi.fn())).toThrow(/分批/)
+    expect(credit).not.toHaveBeenCalled()
+  } finally { port1.close(); port2.close() }
 })

@@ -102,26 +102,20 @@ function batch<T>(
   return { block, count: end - start }
 }
 
-/** A fresh, single-use worker owns the validated graph. Send the root once
- * and allow one batch per receiver credit. The port is outside the document,
- * so authored fields can never select the transport. */
-export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => unknown) {
-  const { document, validatedJson } = result
+// Keep the validated text and speculative image plans out of the row
+// credit handler's closure once the header and text have been sent.
+function planTransfer({ document, validatedJson }: Prepared, ids: string[], assets: Record<string, string>, keys: string[]) {
   const { nodes, designSystem } = document
-  const ids = Object.keys(nodes)
-  const assets = designSystem?.rasterAssets ?? {}
-  const keys = Object.keys(assets)
   let assetBytes = 0
   for (const key of keys) assetBytes += assets[key].length
   const large = validatedJson.length > DIRECT_DOCUMENT_TEXT_UNITS
   const omitRasters = large ? assetBytes >= 8 * 1024 * 1024 : assetBytes > DIRECT_IMAGE_UNITS
-  const wire = omitRasters ? splitWire(validatedJson, assets, keys) : undefined
-  const source = wire?.parts ?? [validatedJson]
-  const residual = validatedJson.length - (wire ? assetBytes : 0)
+  const rasterWire = omitRasters ? splitWire(validatedJson, assets, keys) : undefined
+  const residual = validatedJson.length - (rasterWire ? assetBytes : 0)
   // Check the full catalogue before either the direct or compact reply
   // can duplicate font payloads alongside the validated text.
   const fonts = document.fonts && residual > DIRECT_FONT_UNITS
-    ? planInlineFonts(source, document.fonts, targetBytes, residual <= DIRECT_DOCUMENT_TEXT_UNITS) : undefined
+    ? planInlineFonts(rasterWire?.parts ?? [validatedJson], document.fonts, targetBytes, residual <= DIRECT_DOCUMENT_TEXT_UNITS) : undefined
   const needsText = residual > DIRECT_DOCUMENT_TEXT_UNITS || !!fonts
   const direct = !large && !needsText && ids.length <= maxRows && assetBytes <= targetBytes
   // A short Sketch reply can duplicate both archived images in the header
@@ -139,18 +133,49 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
   // Count large styles in the scan estimates even when the archive, rows
   // and styles each fit within the direct allowance by themselves.
   const styleUnits = styles?.large ?? 0
-  const sketchThreshold = needsText ? targetBytes : Math.max(targetBytes, DIRECT_IMAGE_UNITS - rowBytes - styleUnits)
-  const sketch = containers && residual > (needsText ? targetBytes : DIRECT_IMAGE_UNITS)
-    ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
-  let archiveUnits = 0
-  if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
-  const remaining = needsText ? 0 : Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
-  const inlineLimit = Math.max(0, remaining - styleUnits)
-  const paints = !inlineLimit || rowBytes > inlineLimit
-    ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits) : undefined
-  const inline = planStyleImages(source, styles, paints, remaining)
-  const streamText = needsText || archiveUnits > DIRECT_IMAGE_UNITS || !!inline
-  if (direct && !streamText && assetBytes + rowBytes <= targetBytes) {
+  function planImages(wire: WireParts | undefined, allowance: number) {
+    const source = wire?.parts ?? [validatedJson]
+    const sketchThreshold = needsText ? targetBytes : Math.max(targetBytes, allowance - rowBytes - styleUnits)
+    const sketch = containers && residual > (needsText ? targetBytes : DIRECT_IMAGE_UNITS)
+      ? planSketchImages(source, containers.sketchAssetImageBytes, sketchThreshold) : undefined
+    let archiveUnits = 0
+    if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
+    const remaining = needsText ? 0 : Math.max(0, allowance - archiveUnits)
+    const inlineLimit = Math.max(0, remaining - styleUnits)
+    const paints = !inlineLimit || rowBytes > inlineLimit
+      ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits) : undefined
+    const inline = planStyleImages(source, styles, paints, remaining)
+    return { source, wire, sketch, inline, streamText: needsText || archiveUnits > allowance || !!inline }
+  }
+
+  let plan = planImages(rasterWire, DIRECT_IMAGE_UNITS)
+  // A short FD can duplicate both a shared table and inline images without
+  // either crossing the limit alone. Only retry an otherwise cloned reply:
+  // a raster gap can separate paints that already stream together.
+  if (!plan.streamText && !omitRasters && assetBytes && residual > DIRECT_IMAGE_UNITS &&
+      (containers?.sketchAssetImageBytes || assetBytes + rowBytes + styleUnits > DIRECT_IMAGE_UNITS)) {
+    const split = splitWire(validatedJson, assets, keys)
+    if (split) {
+      const mixed = planImages(split, DIRECT_IMAGE_UNITS - assetBytes)
+      // Without inline paints, Sketch and the raster table already share
+      // payloads on receipt. Preserve early canvas staging for that case.
+      if (mixed.inline) plan = mixed
+    }
+  }
+  return { ...plan, fonts, assetBytes, direct: direct && !plan.streamText && assetBytes + rowBytes <= targetBytes }
+}
+
+/** A fresh, single-use worker owns the validated graph. Send the root once
+ * and allow one batch per receiver credit. The port is outside the document,
+ * so authored fields can never select the transport. */
+export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => unknown) {
+  const { document, validatedJson } = result
+  const { nodes, designSystem } = document
+  const ids = Object.keys(nodes)
+  const assets = designSystem?.rasterAssets ?? {}
+  const keys = Object.keys(assets)
+  const { direct, assetBytes, source, wire, sketch, inline, streamText, fonts } = planTransfer(result, ids, assets, keys)
+  if (direct) {
     self.postMessage(wrap(result))
     return
   }
@@ -211,6 +236,7 @@ export function postPrepared<T extends Prepared>(result: T, wrap: (value: T) => 
     if (wire && !streamText) stream.wire = wire
     else {
       const system = header.document.designSystem
+      const containers = system?.sketchContainers
       if (sketch && system && containers) {
         header.document.designSystem = { ...system, sketchContainers: { ...containers, sketchAssetImageBytes: {} } }
         stream.sketchImages = sketch
