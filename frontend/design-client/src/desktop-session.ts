@@ -17,7 +17,7 @@ import { desktopPet } from './desktop-pet'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingOperationEpoch, subscribePendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
-import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
+import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, restorePreparedDocumentId, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
 import { immutableDocument } from './immutable-document'
 import { readDesktopWorkspacePreview, validStartupPreview, workspacePreviewHead, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview, type WorkspacePreviewHead } from './startup-preview'
 import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta, recoveryDelta } from './workspace-save-delta'
@@ -940,16 +940,16 @@ export class DesktopSession {
     if (!reload || !handle || this.disposed) return false
     return this.reloadCurrent('revert', async (current, begin) => {
       const progress = begin(), access = this.fileAccessVersion
-      const result = await reload({ handle })
+      let result: DesktopResult<DesktopFile> | undefined = await reload({ handle })
       if (!current() || access !== this.fileAccessVersion) return false
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
       if (result.handle !== handle) return false
-      const prepared = await this.parse(result.documentJson)
+      const { file, pending } = this.parseFile(result)
+      result = undefined
+      const prepared = await pending
       if (!current() || access !== this.fileAccessVersion) return false
-      const restored = this.sourceBindings.has(id) && prepared.id !== id
-        ? prepareDocument({ ...prepared.snapshot(), id })
-        : prepared
-      if (!await this.adoptFile(restored, result, 'reload', progress)) return false
+      const restored = this.sourceBindings.has(id) ? restorePreparedDocumentId(prepared, id) : prepared
+      if (!await this.adoptFile(restored, file, 'reload', progress)) return false
       if (this.bridge.source) {
         if (this.bridge.workspace) await this.persistCurrentWorkspace()
         await this.updateRecovery()
@@ -1776,6 +1776,11 @@ export class DesktopSession {
     return this.openFile(() => this.bridge.openCatalogFile(request), true)
   }
 
+  // Keep only binding metadata across the await. The preparation worker can
+  // release the original FD text as soon as it accepts the source.
+  private parseFile({ handle, displayName, sourceKey, readonly, externalLock, documentJson }: DesktopFile) {
+    return { file: { handle, displayName, sourceKey, readonly, externalLock }, pending: this.parse(documentJson) }
+  }
   private openFile(read: () => Promise<DesktopResult<DesktopFile>>, hasSelection = false) {
     return this.runOpening('open', async begin => {
       if (hasSelection) begin()
@@ -1784,10 +1789,10 @@ export class DesktopSession {
       if (result.status !== 'ok') return this.failed(result)
       const progress = begin(); this.assertFile(result)
       const decodingGeneration = this.generation
-      const { handle, displayName, sourceKey, readonly, externalLock } = result
-      const parsePromise = this.parse(result.documentJson)
-      result = undefined // Drop the host envelope before suspending for the prepared rows.
-      let document = await parsePromise
+      const { file, pending } = this.parseFile(result)
+      result = undefined
+      const { handle, sourceKey, readonly, externalLock } = file
+      let document = await pending
       if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
       const approved = await this.leave('open')
       if (!this.authorized(approved)) return false
@@ -1814,7 +1819,6 @@ export class DesktopSession {
         }
       }
       if (importedCopy) void this.bridge.releaseDocument?.({ handle })
-      const file = { handle, displayName, sourceKey, readonly, externalLock }
       if (!await this.adoptFile(document, file, importedCopy ? 'copy' : 'open', progress)) return false
       await this.updateRecovery()
       if (this.supportsWorkspace && this.error) return false
@@ -2509,19 +2513,21 @@ export class DesktopSession {
       const current = () => canvas() && access === this.fileAccessVersion && this.sourceBindings.get(id) === binding
       if ((this.dirty || this.sourceDirty) && await this.promptLeave('revert', this.currentDocument.name) === 'cancel') return false
       if (!current()) return false
-      const result = await source.open({ handle: binding.handle })
+      let result: DesktopResult<DesktopFile> | undefined = await source.open({ handle: binding.handle })
       if (result.status !== 'ok') return result.status === 'cancelled' || !current() ? false : this.failed(result)
+      const { handle } = result
       let adopted = false
       try {
         if (!current()) return false
         this.assertFile(result)
-        const prepared = await this.parse(result.documentJson)
+        const { file, pending } = this.parseFile(result)
+        result = undefined
+        const prepared = await pending
         if (!current()) return false
-        const restored = prepared.id === id ? prepared : prepareDocument({ ...prepared.snapshot(), id })
-        adopted = await this.adoptFile(restored, result, 'revert')
+        adopted = await this.adoptFile(restorePreparedDocumentId(prepared, id), file, 'revert')
         if (!adopted) return false
       } finally {
-        if (!adopted && result.handle !== binding.handle) this.forgetHandle(result.handle)
+        if (!adopted && handle !== binding.handle) this.forgetHandle(handle)
       }
       if (this.bridge.workspace && !(await this.persistCurrentWorkspace())) return false
       await this.updateRecovery()

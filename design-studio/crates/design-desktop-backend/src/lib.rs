@@ -389,12 +389,22 @@ impl Backend {
         hash: &str,
         lock: Option<std::fs::File>,
     ) -> Result<()> {
+        self.finish_file_save(path, hash, lock, false)
+    }
+
+    fn finish_file_save(
+        &self,
+        path: &Path,
+        hash: &str,
+        lock: Option<std::fs::File>,
+        retain_handle: bool,
+    ) -> Result<()> {
         let normalized = storage::document_path(path)?;
         let meta = storage::checked_metadata(&normalized)?;
         self.files
             .write()
             .map_err(|_| file_sessions_poisoned())?
-            .note_saved_prepared_with_lock(normalized, meta, hash, lock)
+            .note_saved_prepared_with_lock(normalized, meta, hash, lock, retain_handle)
     }
 
     pub fn release_file(&self, path: &Path) -> Result<()> {

@@ -829,6 +829,9 @@ fn dispatch(
     struct SaveParams<'a> {
         path: PathBuf,
         directory_id: Option<String>,
+        // Set only by the desktop host when issuing a new saved-file grant.
+        #[serde(default)]
+        retain_handle: bool,
         // Borrow the raw document span from the request frame instead of
         // copying the whole document into a second Box<RawValue>.
         #[serde(borrow)]
@@ -1016,7 +1019,7 @@ fn dispatch(
                 });
             }
             if let Err(error) =
-                backend.note_file_saved_with_lock(&saved.path, &saved.hash, held_lock)
+                backend.finish_file_save(&saved.path, &saved.hash, held_lock, request.retain_handle)
             {
                 let warning = format!("File saved; the edit lock could not be refreshed: {error}");
                 saved.warning = Some(match saved.warning {

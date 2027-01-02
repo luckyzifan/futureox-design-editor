@@ -2,6 +2,7 @@ import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank } from './model'
+import * as picking from './kernel/picking'
 import { DesktopSession } from './desktop-session'
 import type { DesktopBridge, WorkspaceBridge, WorkspaceOpened } from './desktop'
 
@@ -66,6 +67,29 @@ function fixture(decision: 'save' | 'discard' | 'cancel' = 'discard', diskName =
 afterEach(() => { sessions.splice(0).forEach(session => session.dispose()); vi.useRealTimers() })
 
 describe('explicit save writes the source disk file', () => {
+  it.each(['reloadOpenFile', 'revert'] as const)('%s prepares a replacement FD once and keeps the bound working copy', async operation => {
+    const f = fixture()
+    await f.session.start()
+    expect(await f.session.open()).toBe(true)
+    const id = f.editor.state.doc.id
+    const replacement = blank('Replacement FD')
+    replacement.pages[0].name = replacement.id
+    const file = { ...ok, displayName: 'Disk.fd', documentJson: JSON.stringify(replacement) }
+    Object.assign(f.bridge, { reloadDocument: vi.fn(async () => ({ ...file, handle: 'source-handle' })) })
+    f.source.open.mockResolvedValueOnce({ ...file, handle: 'reopened-handle' })
+    const prepare = vi.spyOn(picking, 'prepareDocumentForEditing')
+    try {
+      expect(await f.session[operation]()).toBe(true)
+      expect(f.editor.state.doc).toMatchObject({ id, name: replacement.name, pages: [{ name: replacement.id }] })
+      expect(f.rows.get(id)?.documentJson).toBe(JSON.stringify(f.editor.state.doc))
+      expect(f.rows.has(replacement.id)).toBe(false)
+      expect(f.session.status).toMatchObject({ dirty: false, sourceDirty: false })
+      expect(f.source.save).not.toHaveBeenCalled()
+      expect(prepare).toHaveBeenCalledTimes(1)
+      expect(f.editor.state.doc.nodes).toBe(prepare.mock.results[0].value.nodes)
+    } finally { prepare.mockRestore() }
+  })
+
   it('writes the adopted disk document to its source and keeps the working copy', async () => {
     vi.useFakeTimers()
     const f = fixture()

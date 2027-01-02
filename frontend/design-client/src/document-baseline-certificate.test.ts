@@ -4,7 +4,10 @@ import { runInNewContext } from 'node:vm'
 import { Editor } from './engine'
 import { blank, node, type DesignDocument } from './model'
 import { DesktopSession } from './desktop-session'
-import { prepareDocument, preparedDocumentEncoding, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner } from './prepared-document'
+import {
+  ensurePreparedDocument, forkPreparedDocument, prepareDocument, prepareDocumentJson, preparedDocumentAdoptionOwner,
+  preparedDocumentEncoding, restorePreparedDocumentId, retainImmutableDocument, retainPreparedDocument, takePreparedDocument,
+} from './prepared-document'
 import type { DesktopBridge } from './desktop'
 import { serializeDocumentJson } from './document-compact-json'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
@@ -124,9 +127,62 @@ test('a certificate is opaque, one-use, exact after font rebinding and invalidat
   prepareDocument({ ...blank('Another font owner'), fonts: {} }); const adopted = takePreparedDocument(token)!
   expect(certificate.adopted(adopted)).toBe(true); expect(certificate.json).toBe(JSON.stringify(adopted)); expect(preparedDocumentEncoding(token)).toBeUndefined()
   const beforeFork = prepareDocument(blank()), old = preparedDocumentEncoding(beforeFork)!, fork = forkPreparedDocument(beforeFork)
-  expect(preparedDocumentEncoding(fork)).toBeUndefined(); const forked = takePreparedDocument(fork)!
+  expect(preparedDocumentEncoding(beforeFork)).toBeUndefined()
+  const rewritten = preparedDocumentEncoding(fork)!, forked = takePreparedDocument(fork)!
   expect(old.adopted(forked)).toBe(false); expect(JSON.parse(old.json).id).not.toBe(forked.id)
+  expect(rewritten.adopted(forked)).toBe(true)
+  expect(rewritten.json).toBe(JSON.stringify(forked))
+  expect(preparedDocumentEncoding(fork)).toBeUndefined()
 })
+
+test('rebinding an FD shares immutable rows, rewrites only the root ID and never adopts the old token', () => {
+  const source = blank('Disk'), id = crypto.randomUUID()
+  const layer = node('rectangle', 10, 20, 40, 50)
+  layer.name = source.id
+  source.nodes[layer.id] = layer
+  source.pages[0].children = [layer.id]
+  const token = prepareDocumentJson(JSON.stringify(source)), original = retainPreparedDocument(token)!.document
+  const old = preparedDocumentEncoding(token)!, owner = preparedDocumentAdoptionOwner(token)!
+  expect(restorePreparedDocumentId(token, source.id)).toBe(token)
+  const rebound = restorePreparedDocumentId(token, id)
+  const encoding = preparedDocumentEncoding(rebound)!
+  expect(() => token.snapshot()).toThrow('已被接收')
+  expect(() => restorePreparedDocumentId(token, source.id)).toThrow('已被接收')
+  expect(old.adopted(original)).toBe(false)
+  expect(owner(original)).toBe(false)
+  expect(encoding.adopted(original)).toBe(false)
+  const adopted = takePreparedDocument(rebound)!
+  expect(encoding.adopted(adopted)).toBe(true)
+  expect(adopted.id).toBe(id)
+  expect(original.id).toBe(source.id)
+  expect(adopted.nodes).toBe(original.nodes)
+  expect(adopted.pages).toBe(original.pages)
+  expect(adopted.nodes[layer.id].name).toBe(source.id)
+  expect(encoding.json).toBe(serializeDocumentJson({ ...original, id }))
+  expect(() => takePreparedDocument(rebound)).toThrow('已被接收')
+})
+
+test('an invalid working-copy ID or forged token cannot consume or rebind a prepared file', () => {
+  const source = blank(), token = prepareDocument(source)
+  expect(() => restorePreparedDocumentId({ ...token }, crypto.randomUUID())).toThrow()
+  expect(() => restorePreparedDocumentId(token, 'invalid')).toThrow('文档标识')
+  expect(() => restorePreparedDocumentId(token, Object(source.id))).toThrow('文档标识')
+  expect(takePreparedDocument(token)!.id).toBe(source.id)
+})
+
+test('revalidates a retained graph instead of trusting supplied bytes with a matching root ID', () => {
+  const original = takePreparedDocument(prepareDocument(blank('Original')))!
+  const stale = JSON.stringify({ ...original, name: 'Stale' })
+  const token = retainImmutableDocument(original, stale)!.restore()
+  const prepare = vi.spyOn(picking, 'prepareDocumentForEditing')
+  const rebound = restorePreparedDocumentId(token, crypto.randomUUID())
+  expect(prepare).toHaveBeenCalledTimes(1)
+  const encoding = preparedDocumentEncoding(rebound)!
+  expect(encoding.json).toBe(serializeDocumentJson({ ...original, id: rebound.id }))
+  expect(() => takePreparedDocument(token)).toThrow('已被接收')
+  expect(takePreparedDocument(rebound)!.name).toBe('Original')
+})
+
 test('codec structured-clone transport preserves the certified JSON.stringify bytes', () => {
   const source = blank('Transport'), token = prepareDocument(source), certificate = preparedDocumentEncoding(token)!, document = takePreparedDocument(token)!
   expect(certificate.json).toBe(JSON.stringify(structuredClone(structuredClone(document))))
@@ -213,7 +269,9 @@ test('ensurePreparedDocument preserves only live private tokens without re-prepa
 })
 
 test('a nonpersisted fork without encoded bytes still fences its actual owner and pristine state', async () => {
-  const f = await fixture(), fork = forkPreparedDocument(prepareDocument(blank()))
+  const f = await fixture(), original = takePreparedDocument(prepareDocument(blank()))!
+  const unencoded = retainImmutableDocument(original, undefined, JSON.stringify(original).length * 2)!.restore()
+  const fork = forkPreparedDocument(unencoded)
   expect(preparedDocumentEncoding(fork)).toBeUndefined()
   const prepare = vi.spyOn(picking, 'prepareDocumentForEditing')
   let replaced = false

@@ -1,5 +1,5 @@
 import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing, warmPreparedComponents } from './kernel/picking'
-import type { DesignDocument } from './model'
+import { isDocumentUuid, type DesignDocument } from './model'
 import { paperPageProjection, projectPreparedPageBackgrounds } from './paper-page-projection'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
@@ -9,7 +9,8 @@ import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { deferFigConversion } from './fig-conversion-cache'
 import { replaceRootDocumentId } from './replace-root-document-id'
 
-const owned = new WeakMap<object, { document?: DesignDocument; validatedJson?: string }>()
+type Owner = { document?: DesignDocument; validatedJson?: string; freshlyPrepared: boolean; adopted?: boolean }
+const owned = new WeakMap<object, Owner>()
 const currentEncodings = new WeakMap<DesignDocument, { json: string; current: () => boolean }>()
 const validPublications=new WeakSet<DesignDocument>()
 const importedPublications = new WeakSet<DesignDocument>()
@@ -26,14 +27,14 @@ export function isPreparedDocument(value: DesignDocument | PreparedDocument): va
 export function prepareDocument(value: unknown): PreparedDocument {
   let validatedJson: string | undefined
   const document = prepareDocumentForEditing(value, json => { validatedJson = json })
-  return ownDocument(document, validatedJson)
+  return ownDocument(document, validatedJson, true)
 }
 
 /** The source string, not a decoded caller object, is the private owner boundary. */
 export function prepareDocumentJson(source: string, syntaxFailureAttempt?: object): PreparedDocument {
   let validatedJson: string | undefined
   const document = prepareDocumentJsonForEditing(source, json => { validatedJson = json }, syntaxFailureAttempt)
-  return ownDocument(document, validatedJson)
+  return ownDocument(document, validatedJson, true)
 }
 
 /** Only this controlled worker request can reach the private ownership mint.
@@ -52,7 +53,7 @@ export async function prepareDocumentJsonInWorker(source: string, identity: Docu
   // preparation identity. The worker installs this source's own font map, and
   // takePreparedDocument restores it atomically before main-thread adoption.
   await freezeTrustedJsonDocumentInTasks(result.document,()=>!signal.aborted&&isCurrent()&&sameDocumentPreparationRuntime(runtime,documentPreparationRuntime()))
-  return ownDocument(result.document, result.validatedJson)
+  return ownDocument(result.document, result.validatedJson, true)
 }
 
 export function importPreparationRuntime() {
@@ -105,7 +106,7 @@ export function preparedDocumentAdoptionOwner(value: unknown) {
   const record = owned.get(value)
   if (!record?.document) return
   const document = record.document
-  return (candidate: DesignDocument) => record.document === undefined && candidate === document
+  return (candidate: DesignDocument) => record.adopted === true && candidate === document
 }
 
 /** Borrow an admitted document for a separately fenced revision cache. Each
@@ -128,12 +129,12 @@ export function retainImmutableDocument(document: DesignDocument, validatedJson?
   return { document, bytes, validatedJson, restore: () => ownDocument(document, validatedJson) }
 }
 
-function ownDocument(document: DesignDocument, validatedJson?: string): PreparedDocument {
+function ownDocument(document: DesignDocument, validatedJson?: string, freshlyPrepared = false): PreparedDocument {
   if (freezeOwnedDocument(document)) {
     validPublications.add(document)
     indexPreparedRows(document)
   }
-  const record = { document: document as DesignDocument | undefined, validatedJson }
+  const record: Owner = { document, validatedJson, freshlyPrepared }
   const token = Object.freeze({ id: document.id, snapshot() {
     if (!record.document) throw Error('已准备的文档已被接收')
     return structuredClone(record.document)
@@ -151,6 +152,7 @@ export function takePreparedDocument(value: unknown): DesignDocument | undefined
   // Another export/import may have rebound the shared picking engine while
   // durable storage was awaited. Restore this owner's fonts before adoption.
   activateDocumentFonts(document)
+  record.adopted = true
   record.document = undefined
   record.validatedJson = undefined
   return document
@@ -161,17 +163,35 @@ export function takePreparedDocument(value: unknown): DesignDocument | undefined
 export function forkPreparedDocument(value: PreparedDocument): PreparedDocument {
   const record = owned.get(value)
   if (!record?.document) throw Error('已准备的文档已被接收')
-  const previousId = record.document.id
-  const nextId = crypto.randomUUID()
-  const document = { ...record.document, id: nextId }
-  const validatedJson = record.validatedJson !== undefined
-    ? replaceRootDocumentId(record.validatedJson, previousId, nextId, { canonical: true })
-    : undefined
+  return transferDocumentId(record, record.document, crypto.randomUUID())
+}
+
+/** Reloading a bound file keeps its working-copy UUID. Only a fresh admission
+ * proves both the layout and the bytes. Cached tokens may carry caller-supplied
+ * text, so they must go through normal validation before changing identity. */
+export function restorePreparedDocumentId(value: PreparedDocument, id: string): PreparedDocument {
+  const record = owned.get(value)
+  if (!record?.document) throw Error('已准备的文档已被接收')
+  if (typeof id !== 'string' || !isDocumentUuid(id)) throw Error('文档标识或名称无效')
+  if (id === record.document.id) return value
+  if (record.freshlyPrepared && validatedPreparedPublication(record.document) && record.validatedJson !== undefined)
+    return transferDocumentId(record, record.document, id)
+  const prepared = prepareDocument({ ...value.snapshot(), id })
   record.document = undefined
   record.validatedJson = undefined
-  // The previous certificate contains the old ID; carry a rewritten certificate
-  // only when the exact top-level `"id"` token matched `previousId`.
-  return ownDocument(document, validatedJson)
+  return prepared
+}
+
+function transferDocumentId(record: Owner, source: DesignDocument, id: string) {
+  // UUIDs have the same encoded length. Neither the layout nor any nested ID
+  // changes. Drop the encoding if the exact top-level token doesn't match.
+  const json = record.validatedJson !== undefined
+    ? replaceRootDocumentId(record.validatedJson, source.id, id, { canonical: true })
+    : undefined
+  const next = ownDocument({ ...source, id }, json)
+  record.document = undefined
+  record.validatedJson = undefined
+  return next
 }
 
 /** Certificate of exact post-layout JSON.stringify bytes, not a structural flag.
@@ -184,7 +204,7 @@ export function preparedDocumentEncoding(value: unknown) {
   const record = owned.get(value)
   if (!record?.document || record.validatedJson === undefined) return
   const document = record.document, json = record.validatedJson
-  const adopted = (candidate: DesignDocument) => record.document === undefined && candidate === document
+  const adopted = (candidate: DesignDocument) => record.adopted === true && candidate === document
   return { format: 'json-stringify-v1' as const, json,
     adopted,
     bindCurrent(candidate: DesignDocument, current: () => boolean) {

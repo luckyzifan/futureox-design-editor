@@ -699,17 +699,16 @@ function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePa
   return handle
 }
 const fileWatches = new Map()
-async function releaseFileLock(handle) {
+async function releaseFileLock(handle, strict = false) {
   const held = fileWatches.get(handle)
-  if (held) {
-    clearInterval(held.interval)
-    held.watcher?.close()
-    fileWatches.delete(handle)
-  }
+  if (!held) return // Save As may already have retired this grant before the renderer forgets it.
+  clearInterval(held.interval)
+  held.watcher?.close()
+  fileWatches.delete(handle)
   const target = grants.get(handle)
-  if (target?.path && backend) {
-    try { await backend.request('file.release', { path: target.path }) } catch { /* sidecar shutdown still drops the lock */ }
-  }
+  if (!target?.path || !backend) return
+  try { await backend.request('file.release', { path: target.path }) }
+  catch (error) { if (strict) throw error }
 }
 async function releaseGrant(handle) {
   await releaseFileLock(handle)
@@ -1704,6 +1703,8 @@ register('file-reload',async value=>{
   const target=await lookup(params.handle,true)
   if(target.readOnly)throw Object.assign(new Error('No accepted source file'),{code:'SOURCE_UNAVAILABLE'})
   const opened=await backend.request('open',{path:target.path,...(target.directoryHandle?{directoryId:(await directoryGrants.lookup(target.directoryHandle)).directoryId}:{})})
+  // Reload reuses its handle. Return the extra open reference before publishing.
+  await backend.request('file.release', { path: opened.path })
   Object.assign(target,{hash:opened.hash,readonly:!!opened.readonly,immutable:!!opened.immutable,externalLock:!!opened.externalLock,changeNotified:false,missing:false})
   if (target.accepted) {
     activeHandle = params.handle
@@ -1719,9 +1720,7 @@ register('file-release',async value=>{
     await releaseGrant(params.handle)
     return {status:'ok'}
   }
-  const held=fileWatches.get(params.handle)
-  if(held){clearTimeout(held.timer);clearInterval(held.interval);held.watcher?.close();fileWatches.delete(params.handle)}
-  await backend.request('file.release',{path:target.path})
+  await releaseFileLock(params.handle, true)
   target.readonly=false; target.externalLock=false; target.missing=false
   return {status:'ok'}
 },false)
@@ -2308,6 +2307,7 @@ register('save', async (value) => {
   if (!handle) await assertIndependentExport(target.path, sourcePath)
   const saveParams = {
     path: target.path,
+    ...(!handle ? { retainHandle: true } : {}),
     expectedHash: target.hash,
     ...(target.directoryHandle ? { directoryId: (await directoryGrants.lookup(target.directoryHandle)).directoryId } : {}),
   }

@@ -315,7 +315,7 @@ impl FileSessions {
         meta: Option<fs::Metadata>,
         hash: &str,
     ) -> Result<()> {
-        self.note_saved_prepared_with_lock(path, meta, hash, None)
+        self.note_saved_prepared_with_lock(path, meta, hash, None, false)
     }
 
     pub(crate) fn note_saved_prepared_with_lock(
@@ -324,8 +324,12 @@ impl FileSessions {
         meta: Option<fs::Metadata>,
         hash: &str,
         held_lock: Option<File>,
+        retain_handle: bool,
     ) -> Result<()> {
         if let Some(session) = self.open.get_mut(&path) {
+            if retain_handle {
+                session.ref_count = session.ref_count.saturating_add(1);
+            }
             session.hash = hash.to_string();
             if let Some(meta) = meta {
                 session.len = meta.len();
@@ -333,11 +337,10 @@ impl FileSessions {
             }
             return Ok(());
         }
-        // Saving a new path establishes the advisory lock, but it is not an
-        // open handle reference: a later open() owns the first open reference
-        // so one release_file() drops the session and its OS lock cleanly.
+        // A host Save As creates a live file handle. Plain writes establish
+        // the advisory lock without owning an extra open reference.
         let mut session = Session {
-            ref_count: 0,
+            ref_count: usize::from(retain_handle),
             lock_file: None,
             exclusive: false,
             readonly: false,

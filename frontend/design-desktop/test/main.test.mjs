@@ -312,6 +312,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       if (method === 'workspace.list') { if (state.workspaceFailure) throw Object.assign(new Error('Invalid workspace'), { code: state.workspaceFailure }); return { documents: [] } }
       if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
       if (method === 'health') return { protocolVersion: 1, maxDocumentBytes: DOCUMENT_BYTE_LIMIT, documentTransferVersion: 1, documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES } }
+      if (method === 'file.release') return {}
       if (method === 'file.poll') {
         if (state.filePollError) throw state.filePollError
         return { readonly: false, immutable: false, externalLock: false, hash: 'opened-hash', changed: false }
@@ -894,6 +895,36 @@ test('Copy as PNG uses the active layout shortcut and a separate native menu act
       copyAsPng(mode).click()
       assert.deepEqual(state.sent, [['design-desktop:command', 'copy-as-png']])
     }
+  } finally { await state.dispose() }
+})
+
+test('only a new host file grant retains a saved file and each open is released once', async () => {
+  const state = await host()
+  try {
+    const source = path.join(state.root, 'original.fd'), copy = path.join(state.root, 'copy.fd')
+    const documentJson = '{"name":"edited"}'
+    const releases = () => state.requests.filter(item => item.method === 'file.release').map(item => item.params.path)
+    const lastSave = () => state.requests.findLast(item => item.method === 'save').params
+    state.open.push({ canceled: false, filePaths: [source] })
+    const { handle } = await state.invoke('open')
+    assert.equal((await state.invoke('document-accept', { handle })).status, 'ok')
+    assert.equal((await state.invoke('save', { handle, documentJson, retainHandle: true })).status, 'error')
+    assert.equal((await state.invoke('file-reload', { handle })).handle, handle)
+    assert.deepEqual(releases(), [source])
+    state.save.push({ canceled: false, filePath: copy })
+    const saved = await state.invoke('save', { handle, documentJson, saveAs: true })
+    assert.equal(saved.status, 'ok')
+    assert.equal(lastSave().retainHandle, true)
+    assert.equal((await state.invoke('file-release', { handle, forget: true })).status, 'ok')
+    assert.deepEqual(releases(), [source, source])
+    assert.equal((await state.invoke('source-save', { handle: saved.handle, documentJson })).status, 'ok')
+    assert.equal(lastSave().retainHandle, undefined)
+    const next = await state.invoke('source-open', { handle: saved.handle })
+    assert.equal((await state.invoke('document-accept', { handle: next.handle })).status, 'ok')
+    assert.equal((await state.invoke('file-release', { handle: saved.handle, forget: true })).status, 'ok')
+    assert.equal((await state.invoke('file-release', { handle: next.handle })).status, 'ok')
+    assert.equal((await state.invoke('file-release', { handle: next.handle, forget: true })).status, 'ok')
+    assert.deepEqual(releases(), [source, source, copy, copy])
   } finally { await state.dispose() }
 })
 

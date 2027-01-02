@@ -691,6 +691,57 @@ fn document_above_former_32_mib_cap_roundtrips_fd_and_recovery_without_losing_au
 }
 
 #[test]
+fn save_as_and_revert_keep_the_replacement_handle_locked_until_close() {
+    let first = Fixture::new();
+    let path = first.path();
+    let saved = request(
+        &first.backend,
+        json!(1),
+        "save",
+        json!({"path":path,"expectedHash":null,"document":document(),"retainHandle":true}),
+    );
+    assert!(saved.error.is_none());
+    let opened = first.backend.open(&path).unwrap();
+    first.backend.release_file(&path).unwrap();
+    assert!(!first.backend.poll_file(&path).unwrap().changed);
+
+    let other = Backend::new(&first.root.join("other")).unwrap();
+    assert!(other.open(&path).unwrap().external_lock);
+    let in_place = request(
+        &first.backend,
+        json!(2),
+        "save",
+        json!({"path":path,"expectedHash":opened.hash,"document":document()}),
+    );
+    assert!(in_place.error.is_none());
+    first.backend.release_file(&path).unwrap();
+    assert_eq!(
+        first.backend.poll_file(&path).unwrap_err().code,
+        "NOT_FOUND"
+    );
+    assert!(!other.open(&path).unwrap().external_lock);
+}
+
+#[test]
+fn save_as_to_an_open_destination_keeps_both_handles() {
+    let f = Fixture::new();
+    let path = f.path();
+    let saved = f.backend.save(&path, &document(), None).unwrap();
+    f.backend.open(&path).unwrap();
+    let copy = request(
+        &f.backend,
+        json!(1),
+        "save",
+        json!({"path":path,"expectedHash":saved.hash,"document":document(),"retainHandle":true}),
+    );
+    assert!(copy.error.is_none());
+    f.backend.release_file(&path).unwrap();
+    assert!(!f.backend.poll_file(&path).unwrap().changed);
+    f.backend.release_file(&path).unwrap();
+    assert_eq!(f.backend.poll_file(&path).unwrap_err().code, "NOT_FOUND");
+}
+
+#[test]
 fn open_file_keeps_an_exclusive_lock_and_reports_external_edits() {
     let first = Fixture::new();
     let path = first.path();
