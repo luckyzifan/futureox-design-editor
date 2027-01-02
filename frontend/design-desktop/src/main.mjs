@@ -2527,13 +2527,7 @@ register(
         if (!(await commitWorkspaceSwitch())) return { accepted: false }
         finishApprovedClose()
       } else {
-        if (quitRequested) lifecycleLog('quit-cancelled', { reason: 'close-response' }, 'warn')
-        pendingWorkspaceRoot = undefined
-        quitRequested = false
-        if (parentQuitRequestId) {
-          sendPeerLifecycleMessage(process, 'quit-cancelled', parentQuitRequestId)
-          parentQuitRequestId = null
-        }
+        cancelCloseIntent('close-response')
         // A rejected Sketch/native approval must also thaw the renderer close fence.
         return { accepted: !answer.allow }
       }
@@ -2542,6 +2536,16 @@ register(
   },
   false,
 )
+
+function cancelCloseIntent(reason) {
+  if (quitRequested) lifecycleLog('quit-cancelled', { reason }, 'warn')
+  pendingWorkspaceRoot = undefined
+  quitRequested = false
+  if (parentQuitRequestId) {
+    sendPeerLifecycleMessage(process, 'quit-cancelled', parentQuitRequestId)
+    parentQuitRequestId = null
+  }
+}
 
 async function commitWorkspaceSwitch() {
   if (!pendingWorkspaceRoot) return true
@@ -2600,15 +2604,7 @@ async function closeFallback(expectedRequestId = closeRequestId, trigger = 'watc
     if (answer.response === 1 && stillCurrent() && await sketchSessions.beforeWindowClose() && stillCurrent()) {
       if (!(await commitWorkspaceSwitch())) return
       finishApprovedClose()
-    } else {
-      if (quitRequested) lifecycleLog('quit-cancelled', { reason: 'close-fallback' }, 'warn')
-      pendingWorkspaceRoot = undefined
-      quitRequested = false
-      if (parentQuitRequestId) {
-        sendPeerLifecycleMessage(process, 'quit-cancelled', parentQuitRequestId)
-        parentQuitRequestId = null
-      }
-    }
+    } else cancelCloseIntent('close-fallback')
   } finally { closePending = false; closeFinalizing = false; closeAcknowledgedState = null; flushPendingDeepLinks() }
 }
 
@@ -2786,10 +2782,11 @@ async function buildWindow() {
   window.webContents.on('will-redirect', (event) => event.preventDefault())
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
   let rendererLoadFailed = false
+  const interactive = !smoke && !inactiveAcceptance && !renderCheck
   const crashRecovery = createRendererRecoveryPrompt(ownedWindow, {
     messageBox: hostMessageBox,
     canRecover: () => window === ownedWindow && !ownedWindow.isDestroyed() && !rendererReady &&
-      !closePending && !closeFinalizing && !quitRequested && !permitClose && !shutdownComplete && !smoke && !inactiveAcceptance && !renderCheck,
+      !closePending && !closeFinalizing && !quitRequested && !permitClose && !shutdownComplete && interactive,
   })
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
@@ -2815,15 +2812,18 @@ async function buildWindow() {
   })
   window.webContents.on('render-process-gone', (_event, details) => {
     if (window !== ownedWindow || ownedWindow.isDestroyed()) return
-    if (details?.reason !== 'clean-exit') { rendererReady = false; rendererLoadFailed = true }
+    const failed = details?.reason !== 'clean-exit'
+    if (failed) { rendererReady = false; rendererLoadFailed = true }
     clearEditorMenuState(); applyWindowProgress(ownedWindow, -1); prototypeWindow.close(); assistantWindow.close()
     void automationBridge.close(); pluginHost.clearStorage(); dirty = true
     if (closePending && !closeFinalizing) {
       closeAcknowledgedState = null; clearTimeout(closeTimer); closeTimer = undefined
-      void closeFallback(closeRequestId, 'renderer-gone')
-      return
+      if (!failed || !interactive || signalTermination.isTerminating()) return void closeFallback(closeRequestId, 'renderer-gone')
+      // The failed editor can no longer finish closing. Retire its request before offering reload.
+      closePending = false
+      cancelCloseIntent('renderer-gone')
     }
-    if (details?.reason !== 'clean-exit') void crashRecovery.show(details?.reason, desktopText[interfaceLocale]).catch(() => hostErrors('renderer-recovery'))
+    if (failed) void crashRecovery.show(details?.reason, desktopText[interfaceLocale]).catch(() => hostErrors('renderer-recovery'))
   })
   window.once('ready-to-show', () => {
     if (smoke || inactiveAcceptance) return

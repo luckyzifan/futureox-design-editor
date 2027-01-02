@@ -70,6 +70,7 @@ async function startDesktopHost({ platform = 'darwin', argvExtra = [], prepare }
       Object.assign(this.webContents, {
         mainFrame: { url: '' },
         setWindowOpenHandler() {},
+        reload() { state.reloadCalls = (state.reloadCalls ?? 0) + 1 },
         setZoomFactor() {},
         setIgnoreMenuShortcuts() {},
         send(...args) { state.sent.push(args) },
@@ -231,7 +232,7 @@ async function startDesktopHost({ platform = 'darwin', argvExtra = [], prepare }
   return state
 }
 
-test('#2643.2: close-acknowledge pauses 20s closeFallback watchdog during save confirmation, while unacknowledged hang or renderer crash still triggers fallback', async () => {
+test('#2643.2: close-acknowledge pauses 20s closeFallback watchdog during save confirmation, while hangs trigger fallback and crashes offer recovery', async () => {
   const state = await startDesktopHost()
   try {
     // 1. Renderer acknowledges awaiting user save confirmation -> firing 20s timer MUST NOT show unresponsive dialog
@@ -254,14 +255,20 @@ test('#2643.2: close-acknowledge pauses 20s closeFallback watchdog during save c
     await unackedTimer.callback()
     assert.equal(state.prompts.length, 1)
 
-    // 3. Renderer crashes after close-acknowledge -> fallback triggers immediately so window is never wedged
+    // 3. Renderer crashes after close-acknowledge -> offer recovery immediately and retire the save watchdog
     state.prompts.length = 0
     state.window.close()
     const crashReqId = state.sent.findLast(([ch]) => ch === 'design-desktop:close-request')[1].requestId
     assert.deepEqual(await state.invoke('close-acknowledge', { requestId: crashReqId, state: 'saving' }), { accepted: true })
+    const saveTimer = state.timers.at(-1)
+    assert.ok(saveTimer.ms > 20_000)
     state.messages.push({ response: 0 })
     state.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
-    await state.waitFor(() => state.prompts.length === 1)
+    assert.equal(state.prompts.length, 1)
+    await state.waitFor(() => state.reloadCalls === 1)
+    await saveTimer.callback()
+    assert.equal(state.prompts.length, 1)
+    assert.equal(state.closeCalls, 3)
   } finally {
     await state.dispose()
   }

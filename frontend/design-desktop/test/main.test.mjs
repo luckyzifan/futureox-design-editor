@@ -2783,6 +2783,78 @@ test('render-process-gone offers reload recovery for every crash reason but not 
  } finally { await h.dispose() }
 })
 
+test('#6930 a crash during quit retires the close request and offers one reload instead of leaving a dead editor', async () => {
+  const h = await host()
+  try {
+    const text = desktopText['zh-CN']
+    h.electron.app.emit('before-quit', { preventDefault() {} })
+    const requestId = h.sent.at(-1)[1].requestId
+    assert.deepEqual(await h.invoke('close-acknowledge', { requestId, state: 'awaiting-user' }), { accepted: true })
+    let answer
+    h.messages.push(new Promise(resolve => { answer = resolve }))
+    const crash = () => h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 5 })
+    crash()
+    crash()
+    assert.equal(h.prompts.length, 1)
+    assert.deepEqual(h.prompts[0].buttons, [text.reload, text.closeWindow])
+    assert.deepEqual(await h.invoke('close-response', { requestId, allow: true }), { accepted: false })
+    answer({ response: 0 })
+    await h.waitFor(() => h.reloadCalls === 1)
+    assert.equal(h.quitCalls, 0)
+    assert.equal(h.closeCalls, 1)
+    assert.equal(h.requests.some(({ method }) => method === 'recovery.remove'), false)
+    h.window.webContents.emit('did-finish-load')
+    await h.invoke('renderer-ready')
+    h.window.close()
+    const next = h.sent.at(-1)
+    assert.equal(next[0], 'design-desktop:close-request')
+    assert.notEqual(next[1].requestId, requestId)
+    assert.deepEqual(await h.invoke('close-response', { requestId: next[1].requestId, allow: false }), { accepted: true })
+  } finally { await h.dispose() }
+})
+
+test('#6930 recovery during a workspace switch requires a fresh discard confirmation and cannot commit the old switch', async () => {
+  const h = await host()
+  try {
+    const text = desktopText['zh-CN']
+    const { result } = await stageWorkspace(h)
+    await h.invoke('workspace-root-activate', { selectionId: result.selectionId })
+    const requestId = h.sent.at(-1)[1].requestId
+    assert.deepEqual(await h.invoke('close-acknowledge', { requestId, state: 'saving' }), { accepted: true })
+    h.messages.push({ response: 1 }, { response: 0 })
+    h.window.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 9 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.prompts[0].title, text.rendererOutOfMemoryTitle)
+    assert.deepEqual(h.prompts.map(prompt => prompt.buttons), [
+      [text.reload, text.closeWindow], [text.keepOpen, text.closeWithoutSaving],
+    ])
+    assert.equal(h.prompts[1].cancelId, 0)
+    assert.equal(h.closeCalls, 2)
+    assert.equal(h.reloadCalls ?? 0, 0)
+    assert.deepEqual(await h.invoke('close-response', { requestId, allow: true }), { accepted: false })
+    h.messages.push({ response: 1 })
+    h.window.close()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.closeCalls, 4)
+    assert.equal(h.relaunchCalls, 0)
+    assert.equal((await savedWorkspace(h)).kind, 'default')
+  } finally { await h.dispose() }
+})
+
+test('#6930 a clean exit during close keeps the non-reloading fallback', async () => {
+  const h = await host()
+  try {
+    const text = desktopText['zh-CN']
+    h.window.close()
+    h.messages.push({ response: 0 })
+    h.window.webContents.emit('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(h.prompts.map(prompt => prompt.buttons), [[text.keepOpen, text.closeWithoutSaving]])
+    assert.equal(h.reloadCalls ?? 0, 0)
+    assert.equal(h.closeCalls, 1)
+  } finally { await h.dispose() }
+})
+
 test('#6930 a crash while reloading can retry, without stacking duplicate recovery prompts', async () => {
   const h = await host()
   try {
