@@ -241,6 +241,75 @@ test('#8067 reject a damaged paired thumbnail before publishing any style or row
   } finally { stream?.port.close() }
 })
 
+function splitThumbnails(stylesFirst = true) {
+  // Each table stays below the direct limit. Together they exceed it by
+  // just the four extra units in the first stroke.
+  const half = DIRECT_IMAGE_UNITS / thumbnail / 2
+  const { nodes, designSystem, ...rest } = sample(thumbnail, half - 2)
+  for (let i = 0; i < half; i++) {
+    const layer = node('rectangle')
+    layer.fills = [image(thumbnail, i % 2 ? 'X' : 'Y')]
+    nodes[layer.id] = layer
+    rest.pages[0].children.push(layer.id)
+  }
+  return stylesFirst ? { ...rest, designSystem, nodes } : { ...rest, nodes, designSystem }
+}
+
+test.each([true, false])('#8067 stream a shared thumbnail budget in wire order (styles first %s)', async first => {
+  const doc = splitThumbnails(first)
+  const json = JSON.stringify(doc)
+  const { header, stream } = send(doc, json)
+  try {
+    expect(stream?.inlineImages?.length).toBe(DIRECT_IMAGE_UNITS / thumbnail)
+    expect(!!stream.inlineImages[0].style).toBe(first)
+    expect(header.validatedJson.length).toBe(0)
+    expect(header.document.designSystem.styles[styleKey].value[1].image).toBe('')
+    let rowUnits = 0
+    stream.port.addEventListener('message', ({ data }: MessageEvent) => {
+      if (data.block) for (const id of Object.keys(data.block)) rowUnits += data.block[id].fills[0].image.length
+    })
+    await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+    expect(rowUnits).toBe(0)
+    expect(header.validatedJson === json).toBe(true)
+    expect(JSON.stringify(header.document) === json).toBe(true)
+    expect(JSON.stringify(doc) === json).toBe(true)
+  } finally { stream?.port.close() }
+})
+
+test.each(['limit', 'escaped style', 'escaped row', 'raster gap'])(
+  '#8067 require exact thumbnails in a single fragment (%s)', async mode => {
+    const doc = splitThumbnails()
+    const system = doc.designSystem!
+    if (mode === 'limit') system.styles[styleKey].strokes![0].paint.image = uri(thumbnail, 'S')
+    if (mode === 'raster gap') doc.designSystem = { ...system, rasterAssets: { [raster]: uri(17 * big, 'R') } }
+    const json = JSON.stringify(doc)
+    const start = mode === 'escaped row' ? json.indexOf('"nodes":') : 0
+    const wire = mode.startsWith('escaped')
+      ? json.slice(0, start) + json.slice(start).replace('image/png', 'image\\/png') : json
+    const { header, stream } = send(doc, wire)
+    try {
+      expect(stream.inlineImages).toBeUndefined()
+      expect(header.document.designSystem.styles[styleKey].value[1].image.length).toBe(thumbnail)
+      await new Promise<void>((ok, fail) => receivePrepared(stream, header, ok, fail))
+      expect(header.validatedJson === wire).toBe(true)
+      expect(JSON.stringify(header.document) === json).toBe(true)
+    } finally { stream.port.close() }
+  },
+)
+
+test('#8067 reject an undersized mixed collection before the first credit', () => {
+  const { header, stream } = send(splitThumbnails())
+  try {
+    expect(stream.inlineImages?.[0].length).toBe(thumbnail + 4)
+    stream.inlineImages[0].length -= 4
+    const credit = vi.spyOn(stream.port, 'postMessage')
+    expect(() => receivePrepared(stream, header, vi.fn(), vi.fn())).toThrow(/分批图片/)
+    expect(credit).not.toHaveBeenCalled()
+    expect(header.validatedJson.length).toBe(0)
+    expect(header.document.nodes).toEqual({})
+  } finally { stream.port.close() }
+})
+
 function mixedPaints(layerUnits: number, styleUnits: number, archiveUnits = 0) {
   const doc = blank('图层与样式')
   const system = doc.designSystem = emptySystem()

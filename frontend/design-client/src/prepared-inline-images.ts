@@ -1,6 +1,6 @@
 import { mediaPayloadHint } from './media-string-samples'
 import { paintImageReader } from './paint-image-reuse'
-import { styleImageTargets } from './prepared-style-images'
+import { matchStyleImages, styleImageTargets, type StyleImageBudget } from './prepared-style-images'
 import { EMBEDDED_RASTER_PREFIXES, isEmbeddedRasterUri } from './embedded-raster'
 import { sketchImageBlocks, type SketchImageBlocks } from './prepared-sketch-images'
 import { DIRECT_IMAGE_UNITS, IMAGE_COLLECTION_FLOOR, ROW_MEDIA_BYTES } from './document-text-transfer'
@@ -22,18 +22,32 @@ function collectionUnits(slots: InlineImage[]) {
   return units
 }
 
+// Keep independent streams unchanged. Only pair two otherwise
+// ineligible collections, using their exact spans on both peers.
+function pairThumbnails(rows: number, styles: number, archive: number) {
+  return rows + archive <= DIRECT_IMAGE_UNITS && styles <= DIRECT_IMAGE_UNITS && rows + styles > DIRECT_IMAGE_UNITS
+}
+
+export type ImagePlan = NonNullable<ReturnType<typeof matchImages>> & {
+  styles?: NonNullable<DesignDocument['designSystem']>['styles']
+}
+
 export function planInlineImages(
   source: string[], nodes: DesignDocument['nodes'], ids: string[], minimumUnits = 0, archiveUnits = 0,
-) {
-  // Count possible small paints while planning the ordinary transfer. Only
-  // pay for another scan if they and the matched Sketch archive can
-  // cross the limit. Larger row paints cannot qualify smaller ones.
-  const remaining = Math.max(0, DIRECT_IMAGE_UNITS - archiveUnits)
+  budget?: StyleImageBudget,
+): ImagePlan | undefined {
+  // A row collection can share its budget with a matched Sketch archive
+  // or thumbnails in the same style fragment. Estimates only trigger a
+  // scan. Neither large paints nor unmatched values count towards it.
+  const styleUnits = budget?.pairable ?? 0
+  const remaining = Math.max(0, DIRECT_IMAGE_UNITS - Math.max(archiveUnits, styleUnits))
   let possible = 0
   const ordinary = matchImages(source, nodes, ids, minimumUnits, threshold, size => { possible += size })
   if (possible <= remaining) return ordinary
-  const combined = matchImages(source, nodes, ids, minimumUnits, IMAGE_COLLECTION_FLOOR)
-  if (!combined || collectionUnits(combined.slots) <= remaining) return ordinary
+  const combined = matchImages(source, nodes, ids, Math.max(0, minimumUnits - styleUnits), IMAGE_COLLECTION_FLOOR)
+  if (!combined) return ordinary
+  const smaller = collectionUnits(combined.slots)
+  if (smaller <= remaining) return ordinary
   // A reordered or escaped small paint can obscure a later large one. Never
   // put a previously isolated large payload back in a structured clone.
   if (ordinary) {
@@ -47,7 +61,10 @@ export function planInlineImages(
       at++
     }
   }
-  return combined
+  if (budget && pairThumbnails(smaller, styleUnits, archiveUnits)) {
+    return matchStyleImages(source, budget.styles, combined, IMAGE_COLLECTION_FLOOR) ?? ordinary
+  }
+  return smaller + archiveUnits > DIRECT_IMAGE_UNITS ? combined : ordinary
 }
 
 // The full JSON already crosses the port in bounded blocks. For compact
@@ -190,12 +207,15 @@ export function inlineImageReader(
     }
     previous = slot
   }
-  // Only the checked Sketch table shares this allowance. The text reader
-  // rejects any overlap with its span before granting the first credit.
+  // Only a checked Sketch archive can supplement rows independently.
+  // Validate any joint allowance before granting the first credit.
   const smaller = collectionUnits(slots)
-  if (smaller && smaller + archiveUnits <= DIRECT_IMAGE_UNITS) throw invalid()
+  const { targets, collection } = styleImageTargets(slots, styles)
+  if (!pairThumbnails(smaller, collection, archiveUnits)) {
+    if (smaller && smaller + archiveUnits <= DIRECT_IMAGE_UNITS) throw invalid()
+    if (collection && collection <= DIRECT_IMAGE_UNITS) throw invalid()
+  }
   lengths.push(length - end)
-  const targets = styleImageTargets(slots, styles)
   const images: string[] = []
   // Repeated paints in an FD can share bytes even without a Sketch
   // archive. Keep this index local to the current transfer.

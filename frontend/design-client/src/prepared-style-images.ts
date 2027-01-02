@@ -2,10 +2,9 @@ import { DIRECT_IMAGE_UNITS, IMAGE_COLLECTION_FLOOR, ROW_MEDIA_BYTES } from './d
 import { isEmbeddedRasterUri } from './embedded-raster'
 import type { DesignSystem } from './design-system'
 import type { Paint } from './model'
-import type { InlineImage, planInlineImages } from './prepared-inline-images'
+import type { ImagePlan, InlineImage } from './prepared-inline-images'
 
 type Styles = DesignSystem['styles']
-type ImagePlan = NonNullable<ReturnType<typeof planInlineImages>>
 const prefix = '"image":"'
 
 // FD may sort strokes before value. Enumerate both in wire order without
@@ -39,14 +38,20 @@ export function measureStyleImages(styles: Styles | undefined) {
     if (image.length > ROW_MEDIA_BYTES) large += image.length
     else if (image.length > IMAGE_COLLECTION_FLOOR) collection += image.length
   }
-  if (large || collection > DIRECT_IMAGE_UNITS) return { styles, large, collection }
+  if (large || collection) {
+    const pairable = collection <= DIRECT_IMAGE_UNITS ? collection : 0
+    return { styles, large, collection, pairable }
+  }
 }
+
+export type StyleImageBudget = ReturnType<typeof measureStyleImages>
 
 // Rows and styles must share one credited text fragment. An estimate may
 // allow us to consider a smaller row plan, never to send it on its own.
 export function planStyleImages(
-  source: string[], budget: ReturnType<typeof measureStyleImages>, rows: ImagePlan | undefined, remaining: number,
-): (ImagePlan & { styles?: Styles }) | undefined {
+  source: string[], budget: StyleImageBudget, rows: ImagePlan | undefined, remaining: number,
+): ImagePlan | undefined {
+  if (rows?.styles) return rows
   const rowUnits = rows?.slots.reduce((sum, slot) => sum + slot.length, 0) ?? 0
   const standalone = rowUnits > remaining ? rows : undefined
   if (!budget) return standalone
@@ -67,7 +72,7 @@ export function planStyleImages(
   return match(undefined, remaining)
 }
 
-function matchStyleImages(source: string[], styles: Styles, inline: ImagePlan | undefined, cutoff: number) {
+export function matchStyleImages(source: string[], styles: Styles, inline: ImagePlan | undefined, cutoff: number) {
   const parts = inline?.parts ?? source
   const first = inline?.isolated.start ?? 0
   const last = (inline?.isolated.end ?? parts.length) - 1
@@ -131,7 +136,7 @@ function matchStyleImages(source: string[], styles: Styles, inline: ImagePlan | 
 // fill the private header after the entire document has been received.
 export function styleImageTargets(slots: InlineImage[], styles?: Styles) {
   const targets = new Map<number, Paint>()
-  if (!slots.some(slot => slot.style)) return targets
+  if (!slots.some(slot => slot.style)) return { targets, collection: 0 }
   const invalid = () => new Error('文档准备分批图片无效')
   if (!styles) throw invalid()
   const placeholders = stylePaints(styles)
@@ -149,6 +154,6 @@ export function styleImageTargets(slots: InlineImage[], styles?: Styles) {
         slot.field !== (target.field === 'value' ? 'fills' : 'strokes')) throw invalid()
     targets.set(i, target.paint)
   }
-  if (nextEmpty() || (collection && collection <= DIRECT_IMAGE_UNITS)) throw invalid()
-  return targets
+  if (nextEmpty()) throw invalid()
+  return { targets, collection }
 }

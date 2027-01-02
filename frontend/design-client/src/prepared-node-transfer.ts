@@ -142,8 +142,9 @@ function planTransfer({ document, validatedJson }: Prepared, ids: string[], asse
     if (sketch) for (const key in sketch.lengths) archiveUnits += sketch.lengths[key]
     const remaining = needsText ? 0 : Math.max(0, allowance - archiveUnits)
     const inlineLimit = Math.max(0, remaining - styleUnits)
-    const paints = !inlineLimit || rowBytes > inlineLimit
-      ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits) : undefined
+    const mixedThumbnails = styles?.pairable && rowBytes + styles.pairable > DIRECT_IMAGE_UNITS
+    const paints = !inlineLimit || rowBytes > inlineLimit || mixedThumbnails
+      ? planInlineImages(source, nodes, ids, inlineLimit, archiveUnits, styles) : undefined
     const inline = planStyleImages(source, styles, paints, remaining)
     return { source, wire, sketch, inline, streamText: needsText || archiveUnits > allowance || !!inline }
   }
