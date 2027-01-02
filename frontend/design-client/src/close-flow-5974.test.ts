@@ -77,6 +77,106 @@ afterEach(() => {
 })
 
 describe('#5974 window close decisions are atomic and fail closed', () => {
+  async function backgroundDisk() {
+    const f = fixture()
+    await f.session.start()
+    expect(await f.session.open()).toBe(true)
+    const id = f.editor.state.doc.id
+    f.rename('Unsaved file edit')
+    const other = blank('Other document')
+    f.rows.set(other.id, { id: other.id, name: other.name, revision: 1, hash: 'other', updatedAt: 1, deleted: false, documentJson: JSON.stringify(other) })
+    expect(await f.session.openWorkspace(other.id)).toBe(true)
+    expect(f.rows.get(id)?.name).toBe('Unsaved file edit')
+    f.confirm.mockClear()
+    return { ...f, id, other, background: () => f.session.tabsSnapshot().find(tab => tab.id === id) }
+  }
+
+  it.each(['discard', 'save'] as const)('#3226 a host veto keeps the correct disk state after %s', async decision => {
+    const f = await backgroundDisk()
+    f.confirm.mockResolvedValueOnce(decision)
+    expect(await f.session.requestClose()).toBe(true)
+    expect(f.session.closeReady).toBe(true)
+    expect(f.background()?.dirty).toBe(false)
+    f.session.cancelClose()
+    expect(f.session.closeReady).toBe(false)
+    expect(f.background()?.dirty).toBe(decision === 'discard')
+    expect(f.session.workspaceSourceForTransfer(f.id)).toMatchObject({ handle: 'source-handle', dirty: decision === 'discard' })
+    expect(f.editor.state.doc.id).toBe(f.other.id)
+    f.confirm.mockClear()
+    f.confirm.mockResolvedValueOnce('cancel')
+    expect(await f.session.requestClose()).toBe(decision === 'save')
+    expect(f.confirm).toHaveBeenCalledTimes(decision === 'save' ? 0 : 1)
+    expect(f.source.save).toHaveBeenCalledTimes(decision === 'save' ? 1 : 0)
+    expect(f.store.trash).not.toHaveBeenCalled()
+    if (decision === 'discard') {
+      expect(await f.session.openWorkspace(f.id)).toBe(true)
+      expect(f.editor.state.doc.name).toBe('Unsaved file edit')
+      expect(f.session.sourceDirty).toBe(true)
+      expect(await f.session.save()).toBe(true)
+      expect(f.source.save).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('#3226 a new edit during close cleanup cannot silently clear another tab', async () => {
+    const f = await backgroundDisk()
+    f.confirm.mockResolvedValueOnce('discard')
+    vi.mocked(f.bridge.clearRecovery).mockImplementationOnce(async () => {
+      f.rename('Changed during cleanup')
+      return ok
+    })
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.session.closeReady).toBe(false)
+    expect(f.editor.state.doc.name).toBe('Changed during cleanup')
+    expect(f.background()?.dirty).toBe(true)
+    expect(f.source.save).not.toHaveBeenCalled()
+    f.confirm.mockResolvedValueOnce('cancel')
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.confirm).toHaveBeenCalledTimes(2)
+  })
+
+  it('#3226 rechecks the visible draft before discarding it after a background write', async () => {
+    const f = fixture()
+    await f.session.start()
+    expect(await f.session.open()).toBe(true)
+    f.rename('Save file')
+    expect(await f.session.newDocument(blank())).toBe(true)
+    f.rename('Initial draft')
+    const draftId = f.editor.state.doc.id
+    expect(await f.session.flushActiveWorkspaceForTransfer()).toBe(true)
+    f.confirm.mockResolvedValueOnce('save').mockResolvedValueOnce('discard')
+    f.source.save.mockImplementationOnce(async () => {
+      f.rename('Edit during background write')
+      return { ...ok, displayName: 'disk.fd' }
+    })
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.source.save).toHaveBeenCalledTimes(1)
+    expect(f.store.trash).not.toHaveBeenCalled()
+    expect(f.session.consumeDiscardedLocalDraft(draftId)).toBe(false)
+    expect(f.editor.state.doc.name).toBe('Edit during background write')
+    expect(f.session.closeReady).toBe(false)
+  })
+
+  it('#3226 reopens confirmation for a dirty tab transferred during cleanup', async () => {
+    const f = fixture()
+    await f.session.start()
+    const extra = blank('Transferred tab')
+    vi.mocked(f.bridge.clearRecovery).mockImplementationOnce(async () => {
+      expect(f.session.addWorkspaceTabs([{
+        id: extra.id, name: extra.name,
+        source: { handle: '00000000-0000-4000-8000-000000000001', displayName: 'Transferred.fd', dirty: true },
+      }])).toBe(true)
+      return ok
+    })
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.session.closeReady).toBe(false)
+    expect(f.session.tabsSnapshot()).toContainEqual(expect.objectContaining({ id: extra.id, dirty: true }))
+    f.confirm.mockClear()
+    f.confirm.mockResolvedValueOnce('cancel')
+    expect(await f.session.requestClose()).toBe(false)
+    expect(f.confirm).toHaveBeenCalledWith('close')
+    expect(f.source.save).not.toHaveBeenCalled()
+  })
+
   it('asks every dirty tab before discarding/clearing any earlier tab', async () => {
     const f = fixture()
     await f.session.start()

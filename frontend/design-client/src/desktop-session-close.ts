@@ -76,8 +76,6 @@ export interface WindowCloseHost {
   tabsValue: WorkspaceTab[]
   currentDocument: DesignDocument
   localDrafts: Set<string>
-  sourceDirtyDocuments: Set<string>
-  sourceBindings: Map<string, unknown>
   workspacePending?: unknown
   closeDiscardId?: string
   closeSnapshot?: number
@@ -158,16 +156,28 @@ export async function runWindowClose(host: WindowCloseHost): Promise<boolean> {
   } else if (plan.action === 'flush-workspace' && (!(await host.flushWorkspace()) || host.dirty)) return false
   for (const { tab, decision } of pending)
     if (decision === 'save' && !(await host.saveInactiveWorkspaceTab(tab.id))) return false
+  // A background write can outlive the edit that was approved for discard.
+  // Window transfers can also add dirty tabs without a canvas generation change.
+  const discards = new Set(pending.filter(item => item.decision === 'discard').map(item => item.tab.id))
+  const changed = () => host.generation !== confirmedSnapshot || host.editor.state.busy ||
+    host.editor.interactionActive || hasPendingEdits(host.editor) ||
+    host.tabsValue.some(tab => tab.id !== host.currentDocument.id && !discards.has(tab.id) && host.tabNeedsConfirmation(tab.id))
+  if (host.disposed) return false
+  if (changed()) {
+    host.editor.notify('关闭期间设计有新修改，窗口已保留', { key: 'closeChanged' })
+    return false
+  }
   if (plan.action === 'discard-local-draft' ||
       (plan.action === 'discard-current' && host.supportsWorkspace && host.localDrafts.has(host.currentDocument.id))) {
     if (!(await host.discardLocalDraft(host.currentDocument.id))) return false
   } else if (plan.action === 'discard-current' && !host.supportsWorkspace) host.workspacePending = undefined
-  for (const { tab, decision } of pending) if (decision === 'discard') {
-    if (host.localDrafts.has(tab.id)) { if (!(await host.discardLocalDraft(tab.id))) return false }
-    else host.sourceDirtyDocuments.delete(tab.id)
+  // A disk discard authorizes closing, not marking the file as saved.
+  for (const id of discards) if (host.localDrafts.has(id)) {
+    if (!host.authorized(confirmedSnapshot) || !(await host.discardLocalDraft(id))) return false
   }
   await host.updateRecovery(confirmedSnapshot)
-  if (host.generation !== confirmedSnapshot || host.editor.state.busy) {
+  if (host.disposed) return false
+  if (changed()) {
     await host.updateRecovery()
     host.editor.notify('关闭期间设计有新修改，窗口已保留', { key: 'closeChanged' })
     return false

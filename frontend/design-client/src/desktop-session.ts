@@ -2087,16 +2087,13 @@ export class DesktopSession {
       dirty: currentDirty,
     }
     const existing = this.tabsValue.find(t => t.id === currentTab.id)
-    const dirtyChanged = this.tabsValue.some(t => {
-      const nextDirty = t.id === currentTab.id ? currentDirty : this.tabNeedsConfirmation(t.id)
-      return Boolean(t.dirty) !== nextDirty
-    })
+    // An approved discard hides the badge only while the host decides whether
+    // the window can close. A veto must reveal the same unwritten disk edits.
+    const badge = (id: string) => id === currentTab.id ? currentDirty : this.closeSnapshot === undefined && this.tabNeedsConfirmation(id)
+    const dirtyChanged = this.tabsValue.some(t => Boolean(t.dirty) !== badge(t.id))
     if (!existing || existing.name !== currentTab.name || existing.persisted !== currentTab.persisted || Boolean(existing.dirty) !== currentDirty || dirtyChanged) {
       const base = existing ? this.tabsValue.map(t => t.id === currentTab.id ? currentTab : t) : [...this.tabsValue, currentTab]
-      this.tabsValue = base.map(t => ({
-        ...t,
-        dirty: t.id === currentTab.id ? currentDirty : this.tabNeedsConfirmation(t.id),
-      }))
+      this.tabsValue = base.map(t => ({ ...t, dirty: badge(t.id) }))
       this.tabListeners.forEach(listener => listener())
     }
     // Property preview pixels never become recovery snapshots. Identical status
