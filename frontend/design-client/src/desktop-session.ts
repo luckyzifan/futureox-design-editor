@@ -241,7 +241,7 @@ export class DesktopSession {
   get pendingLeaveRevision() { return this.leaveTargetRevision }
   private async promptLeave(reason: LeaveReason, targetName?: string, targetRevision?: number): Promise<LeaveDecision> { this.leaveTargetName = targetName; this.leaveTargetRevision = targetRevision; try { return await this.confirmLeave(reason) } finally { this.leaveTargetName = undefined; this.leaveTargetRevision = undefined } }
   private forgetHandle(handle?: string) {
-    if (handle) void this.bridge.releaseDocument?.({ handle, forget: true }).catch(() => undefined)
+    if (handle) return this.bridge.releaseDocument?.({ handle, forget: true }).catch(error => recordLocalError('desktop', error))
   }
   private releaseSourceBinding(id: string, keepHandle?: string) {
     const previous = this.sourceBindings.get(id)
@@ -1785,45 +1785,53 @@ export class DesktopSession {
     return this.runOpening('open', async begin => {
       if (hasSelection) begin()
       let result: DesktopResult<DesktopFile> | undefined = await read()
-      if (this.disposed || result.status === 'cancelled') return false
-      if (result.status !== 'ok') return this.failed(result)
-      const progress = begin(); this.assertFile(result)
-      const decodingGeneration = this.generation
-      const { file, pending } = this.parseFile(result)
-      result = undefined
-      const { handle, sourceKey, readonly, externalLock } = file
-      let document = await pending
-      if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
-      const approved = await this.leave('open')
-      if (!this.authorized(approved)) return false
-      const boundSource = sourceKey !== undefined
-        ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === sourceKey || binding.handle === handle)
-        : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === handle)
-      if (boundSource) {
-        const [boundSourceId, boundBinding] = boundSource; if (handle !== boundBinding.handle) void this.bridge.releaseDocument?.({ handle, forget: true })
-        if (!(await this.focusSourceTab(boundSourceId))) return false
-        this.applyReadonly(boundSourceId, sourceReadonlyMessage(readonly, externalLock))
-        return true
-      }
-      let importedCopy = false
-      if (this.bridge.workspace) {
-        const store = this.bridge.workspace
-        const existing = await (store.head ? store.head({ id: document.id }) : store.open({ id: document.id }))
+      if (result.status !== 'ok') return this.disposed || result.status === 'cancelled' ? false : this.failed(result)
+      const { handle } = result
+      // An open already owns a native file lock, even before decoding or confirmation.
+      let retained = this.handle === handle || [...this.sourceBindings.values()].some(binding => binding.handle === handle)
+      try {
+        if (this.disposed) return false
+        const progress = begin(); this.assertFile(result)
+        const decodingGeneration = this.generation
+        const { file, pending } = this.parseFile(result)
+        result = undefined
+        const { sourceKey, readonly, externalLock } = file
+        let document = await pending
+        if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
+        const approved = await this.leave('open')
         if (!this.authorized(approved)) return false
-        if (existing.status === 'ok') {
-          // A different disk path with the same document ID is still an import.
-          document = forkPreparedDocument(document)
-          importedCopy = true
-        } else if (existing.status !== 'error' || existing.code !== 'WORKSPACE_NOT_FOUND') {
-          return existing.status === 'cancelled' ? false : this.failed(existing)
+        const boundSource = sourceKey !== undefined
+          ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === sourceKey || binding.handle === handle)
+          : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === handle)
+        if (boundSource) {
+          const [boundSourceId] = boundSource
+          if (!(await this.focusSourceTab(boundSourceId))) return false
+          this.applyReadonly(boundSourceId, sourceReadonlyMessage(readonly, externalLock))
+          return true
         }
+        let importedCopy = false
+        if (this.bridge.workspace) {
+          const store = this.bridge.workspace
+          const existing = await (store.head ? store.head({ id: document.id }) : store.open({ id: document.id }))
+          if (!this.authorized(approved)) return false
+          if (existing.status === 'ok') {
+            // A different disk path with the same document ID is still an import.
+            document = forkPreparedDocument(document)
+            importedCopy = true
+          } else if (existing.status !== 'error' || existing.code !== 'WORKSPACE_NOT_FOUND') {
+            return existing.status === 'cancelled' ? false : this.failed(existing)
+          }
+        }
+        if (importedCopy) void this.bridge.releaseDocument?.({ handle }).catch(error => recordLocalError('desktop', error))
+        if (!await this.adoptFile(document, file, importedCopy ? 'copy' : 'open', progress)) return false
+        retained = true
+        await this.updateRecovery()
+        if (this.supportsWorkspace && this.error) return false
+        this.editor.notify(importedCopy ? '已导入独立本机副本；原文件与已有文档均已保留' : '已打开本机设计文件')
+        return true
+      } finally {
+        if (!retained && typeof handle === 'string') await this.forgetHandle(handle)
       }
-      if (importedCopy) void this.bridge.releaseDocument?.({ handle })
-      if (!await this.adoptFile(document, file, importedCopy ? 'copy' : 'open', progress)) return false
-      await this.updateRecovery()
-      if (this.supportsWorkspace && this.error) return false
-      this.editor.notify(importedCopy ? '已导入独立本机副本；原文件与已有文档均已保留' : '已打开本机设计文件')
-      return true
     })
   }
 

@@ -450,6 +450,64 @@ describe('native document lifecycle', () => {
     expect(f.bridge.saveDocument.mock.calls[0][0].handle).toBe('opaque:1')
     expect(f.session.dirty).toBe(false)
   })
+  test.each(['cancel', 'parse', 'edit', 'accept', 'dispose'] as const)(
+    'releases a new FD handle when open stops at %s', async reason => {
+      const f = fixture(reason === 'cancel' ? 'cancel' : 'discard')
+      const release = vi.fn(async () => ok)
+      Object.assign(f.bridge, { releaseDocument: release })
+      await f.session.start()
+      const file = f.opening()
+      if (reason === 'parse') file.documentJson = '{'
+      if (reason === 'accept') f.bridge.acceptDocument.mockResolvedValueOnce(cancelled)
+      if (reason === 'edit') {
+        Object.assign(f.bridge, { documentCodec: {
+          decode: async (json: string) => { f.edit('During decode'); return JSON.parse(json) },
+          encode: async (doc: DesignDocument) => JSON.stringify(doc),
+        } })
+      }
+      f.bridge.openDocument.mockImplementationOnce(async () => {
+        if (reason === 'dispose') f.session.dispose()
+        return file
+      })
+      expect(await f.session.open()).toBe(false)
+      expect(release).toHaveBeenCalledExactlyOnceWith({ handle: file.handle, forget: true })
+      if (reason !== 'accept') expect(f.bridge.acceptDocument).not.toHaveBeenCalled()
+      if (reason === 'edit') {
+        expect(f.editor.state.doc.name).toBe('During decode')
+        expect(f.editor.canUndo).toBe(true)
+      }
+    },
+  )
+  test('a cancelled open waits for the host to release the lock before a retry', async () => {
+    const f = fixture('cancel'), pending = deferred<typeof ok>()
+    const release = vi.fn(() => pending.promise)
+    Object.assign(f.bridge, { releaseDocument: release })
+    await f.session.start()
+    f.bridge.openDocument.mockResolvedValue(f.opening())
+    const opening = f.session.open()
+    try {
+      await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+      expect(await f.session.open()).toBe(false)
+      expect(f.bridge.openDocument).toHaveBeenCalledOnce()
+    } finally { pending.resolve(ok) }
+    expect(await opening).toBe(false)
+    f.confirm.mockResolvedValue('discard')
+    expect(await f.session.open()).toBe(true)
+    expect(release).toHaveBeenCalledOnce()
+  })
+  test('a failed read returning the current handle does not revoke the active portable file', async () => {
+    const f = fixture()
+    const release = vi.fn(async () => ok)
+    Object.assign(f.bridge, { releaseDocument: release })
+    await f.session.start()
+    f.bridge.openDocument.mockResolvedValueOnce(f.opening()).mockResolvedValueOnce({ ...f.opening(), documentJson: '{' })
+    expect(await f.session.open()).toBe(true)
+    expect(await f.session.open()).toBe(false)
+    expect(release).not.toHaveBeenCalled()
+    f.edit('Retained')
+    expect(await f.session.save()).toBe(true)
+    expect(f.bridge.saveDocument.mock.calls.at(-1)![0].handle).toBe(savedFile.handle)
+  })
   test('cancelling the unsaved prompt keeps the current native file', async () => {
     const f = fixture('cancel'); await f.session.start()
     f.bridge.openDocument.mockResolvedValue(f.opening())

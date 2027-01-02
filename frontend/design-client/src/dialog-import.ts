@@ -24,6 +24,8 @@ export async function openDelegatedDialogFiles(
   for (const item of payloads) {
     try {
       if (item.kind === 'fd') {
+        void ctx.desktop?.releaseDocument?.({ handle: item.handle, forget: true })
+          .catch(error => { recordLocalError('desktop', error) })
         if (typeof item.documentJson !== 'string' || !item.documentJson) {
           throw new Error(bilingual(ctx.locale, '原生文件响应缺少设计内容', 'Native file response is missing design content'))
         }
@@ -31,8 +33,6 @@ export async function openDelegatedDialogFiles(
           ? item.displayName.replace(/\.fd$/i, '.json')
           : `${item.displayName}.json`
         const picked = new File([item.documentJson], jsonName, { type: 'application/json' })
-        void ctx.desktop?.releaseDocument?.({ handle: item.handle, forget: true })
-          .catch(error => { recordLocalError('desktop', error) })
         if (await ctx.importDesignFile(picked, 'open', { openInNewTab: true })) opened = true
       } else if (await ctx.handleDelegatedNativeOpen(item, { throwOnError: true, openInNewTab: true })) {
         opened = true

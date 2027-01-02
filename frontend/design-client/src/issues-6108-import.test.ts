@@ -98,6 +98,22 @@ test('#6108 multiple .fd and delegated files open as new tabs and release dialog
   )
 })
 
+test('a missing FD payload releases its dialog grant and the next file still opens', async () => {
+  const releaseDocument = vi.fn(async () => ({ status: 'ok' as const }))
+  const importDesignFile = vi.fn(async () => true)
+  await expect(openDelegatedDialogFiles([
+    { kind: 'fd', handle: 'incomplete', displayName: 'bad.fd' },
+    { kind: 'fd', handle: 'complete', displayName: 'good.fd', documentJson: '{}' },
+  ], {
+    locale: 'en', desktop: { releaseDocument } as unknown as DesktopBridge,
+    importDesignFile, handleDelegatedNativeOpen: vi.fn(),
+  })).rejects.toThrow(/bad\.fd/)
+  expect(releaseDocument.mock.calls).toEqual([
+    [{ handle: 'incomplete', forget: true }], [{ handle: 'complete', forget: true }],
+  ])
+  expect(importDesignFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'good.json' }), 'open', { openInNewTab: true })
+})
+
 test('#6108 picked file batches open every design in new tabs and report failures instead of stopping', async () => {
   const importDesignFile = vi.fn(async (file: File, _mode: 'open' | 'append', _options?: { openInNewTab?: boolean }) => file.name !== 'broken.sketch')
   const importImageFiles = vi.fn(async () => {})
