@@ -337,16 +337,6 @@ export class DesktopSession {
   private installTransferredSourceBinding(id: string, source: WindowSourceBinding) { const binding = normalizeWindowSourceBinding(source); if (!binding) return false; this.sourceBindings.set(id, { handle: binding.handle, displayName: binding.displayName, ...(binding.sourceKey ? { sourceKey: binding.sourceKey } : {}) }); this.applyReadonly(id, sourceReadonlyMessage(binding.readonly, binding.externalLock)); if (binding.dirty) this.sourceDirtyDocuments.add(id); else this.sourceDirtyDocuments.delete(id); if (binding.externalChanged) this.externalChangedDocuments.add(id); else this.externalChangedDocuments.delete(id); if (id === this.currentDocument.id) this.externalChange = !!binding.externalChanged; return true }
   hasPendingWorkspaceTab(id: string) { return this.pendingTab?.id === id }
   consumeUnavailableWorkspaceTab(id: string) { if (this.unavailableTabId !== id) return false; this.unavailableTabId = undefined; return true }
-  private async focusSourceTab(id: string) {
-    const store = this.bridge.workspace
-    if (id === this.currentDocument.id) return true
-    if (!store) return false
-    const result = await store.open({ id })
-    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
-    const document = await this.parse(result.documentJson)
-    this.assertWorkspace(document, result, id)
-    return this.adoptWorkspace(document, result, false, false)
-  }
   isWorkspacePersisted(id = this.currentDocument.id) { return this.workspaceHeads.has(id) }
   async ensureCurrentWorkspacePersisted(): Promise<boolean> {
     if (this.workspaceHeads.has(this.currentDocument.id)) return true
@@ -861,7 +851,8 @@ export class DesktopSession {
     if (result.id !== id || result.deleted || result.revision < revision) return false
     const document = await this.parse(result.documentJson)
     if (!current() || result.revision < (this.workspaceHeads.get(id) ?? 0)) return false
-    return this.adoptWorkspace(document, result, true)
+    const refresh = id === this.currentDocument.id
+    return this.adoptWorkspace(document, result, refresh, refresh)
   }
   async refreshLocalHead(id: string, revision: number) {
     if (id !== this.currentDocument.id || revision <= (this.workspaceHeads.get(id) ?? 0)) return false
@@ -1800,10 +1791,15 @@ export class DesktopSession {
           ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === sourceKey || binding.handle === handle)
           : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === handle)
         if (boundSource) {
-          const [boundSourceId] = boundSource
-          if (!(await this.focusSourceTab(boundSourceId))) return false
-          this.applyReadonly(boundSourceId, sourceReadonlyMessage(readonly, externalLock))
-          return true
+          const [id, binding] = boundSource
+          // A duplicate grant is about to be released. Only the retained
+          // handle's watcher can lift its own restriction.
+          const restriction = sourceReadonlyMessage(readonly, externalLock)
+          if (restriction) this.applyReadonly(id, restriction)
+          if (id === this.currentDocument.id) return true
+          const current = this.currentCanvas()
+          return await this.readWorkspaceHead(id, this.workspaceHeads.get(id) ?? 0,
+            () => current() && this.sourceBindings.get(id) === binding)
         }
         let importedCopy = false
         if (this.bridge.workspace) {
@@ -2740,10 +2736,8 @@ export class DesktopSession {
     // The local library is the working copy. Ordinary navigation flushes it
     // automatically; a failed or superseded write keeps this editor open.
     if (this.supportsWorkspace) {
-      // A locked or externally changed disk file must not block quitting
-      // by retrying an in-place save that the host will reject.
-      const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
-      if (diskBound && (this.externalChange || this.fileReadonly) && !confirm) return this.generation
+      // Source restrictions block disk writes. The outgoing SQLite copy
+      // still needs the last edit before another tab replaces this canvas.
       if (!confirm) {
         if (this.portableFile) {
           if (!(await this.saveCurrent()) || this.dirty) return null

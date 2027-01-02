@@ -235,3 +235,117 @@ describe('#5938 .fd reopen and dropped-file binding', () => {
     expect(f.session.status.fileReadonly).toBe(false)
   })
 })
+
+describe('#3226 leaving a disk-backed working copy', () => {
+  function file(name: string) {
+    const doc = blank(name)
+    return { id: doc.id, handle: name, sourceKey: 'source:' + name, displayName: name + '.fd', documentJson: JSON.stringify(doc) }
+  }
+
+  it.each([{ changed: true }, { externalLock: true }, { readonly: true }, { changed: false }])(
+    'keeps the unsaved edit in SQLite across a tab switch with %j', async notice => {
+      const f = fixture(), a = file('A'), b = file('B')
+      await f.session.start()
+      f.queueOpen(a)
+      expect(await f.session.open()).toBe(true)
+      f.rename('Pending A')
+      f.session.noteFileAccess({ handle: a.handle, sourceKind: 'portable', ...notice })
+      expect(f.session.dirty).toBe(true)
+      f.queueOpen(b)
+      expect(await f.session.open()).toBe(true)
+      expect(f.rows.get(a.id)?.name).toBe('Pending A')
+      expect(await f.session.openWorkspace(a.id)).toBe(true)
+      expect(f.editor.state.doc.name).toBe('Pending A')
+      expect(f.session.status).toMatchObject({
+        sourceName: a.displayName, sourceDirty: true,
+        fileReadonly: 'readonly' in notice || 'externalLock' in notice, externalChange: 'changed' in notice && notice.changed,
+      })
+      if (!('changed' in notice) || notice.changed) expect(await f.session.save()).toBe(false)
+      expect(f.disk.get(a.handle)?.documentJson).toBe(a.documentJson)
+      expect(f.source.save).not.toHaveBeenCalled()
+      expect(f.saveDocument).not.toHaveBeenCalled()
+      expect(f.confirm).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps the edited canvas when a protected source cannot be checkpointed locally', async () => {
+    const f = fixture(), a = file('A'), b = file('B')
+    await f.session.start()
+    f.queueOpen(b)
+    expect(await f.session.open()).toBe(true)
+    f.queueOpen(a)
+    expect(await f.session.open()).toBe(true)
+    f.rename('Keep on canvas')
+    f.session.noteFileAccess({ handle: a.handle, changed: true })
+    vi.mocked(f.store.commit).mockResolvedValueOnce(cancelled)
+    expect(await f.session.openWorkspace(b.id)).toBe(false)
+    expect(f.editor.state.doc).toMatchObject({ id: a.id, name: 'Keep on canvas' })
+    expect(f.session.dirty).toBe(true)
+    expect(f.session.sourceDirty).toBe(true)
+    expect(f.source.save).not.toHaveBeenCalled()
+    expect(f.rows.get(a.id)?.name).toBe('A')
+  })
+
+  it('refuses a duplicate open if the outgoing canvas changed during the workspace read', async () => {
+    const f = fixture(), a = file('A'), b = file('B')
+    await f.session.start()
+    f.queueOpen(a)
+    expect(await f.session.open()).toBe(true)
+    f.queueOpen(b)
+    expect(await f.session.open()).toBe(true)
+    const head = await f.store.open({ id: a.id })
+    expect(head.status).toBe('ok')
+    vi.mocked(f.store.open).mockImplementationOnce(async () => {
+      f.rename('Late edit')
+      return head
+    })
+    f.queueOpen({ ...a, handle: 'duplicate' })
+    expect(await f.session.open()).toBe(false)
+    expect(f.editor.state.doc).toMatchObject({ id: b.id, name: 'Late edit' })
+    expect(f.session.sourceDirty).toBe(true)
+    expect(f.editor.canUndo).toBe(true)
+    expect(f.releaseDocument).toHaveBeenCalledWith({ handle: 'duplicate', forget: true })
+    expect(f.source.save).not.toHaveBeenCalled()
+  })
+
+  it('rejects an older workspace reply when reopening a source already bound to another tab', async () => {
+    const f = fixture(), a = file('A'), b = file('B')
+    await f.session.start()
+    f.queueOpen(a)
+    expect(await f.session.open()).toBe(true)
+    const old = await f.store.open({ id: a.id })
+    expect(old.status).toBe('ok')
+    f.rename('Saved locally')
+    f.queueOpen(b)
+    expect(await f.session.open()).toBe(true)
+    expect(f.rows.get(a.id)?.name).toBe('Saved locally')
+    vi.mocked(f.store.open).mockResolvedValueOnce(old)
+    f.queueOpen({ ...a, handle: 'duplicate' })
+    expect(await f.session.open()).toBe(false)
+    expect(f.editor.state.doc.id).toBe(b.id)
+    expect(f.releaseDocument).toHaveBeenCalledWith({ handle: 'duplicate', forget: true })
+    expect(await f.session.openWorkspace(a.id)).toBe(true)
+    expect(f.editor.state.doc.name).toBe('Saved locally')
+    expect(f.session.sourceDirty).toBe(true)
+  })
+
+  it.each([false, true])('a duplicate grant cannot undo a retained handle lock (inactive %s)', async inactive => {
+    const f = fixture(), a = file('A'), b = file('B')
+    await f.session.start()
+    f.queueOpen(a)
+    expect(await f.session.open()).toBe(true)
+    if (inactive) {
+      f.queueOpen(b)
+      expect(await f.session.open()).toBe(true)
+    }
+    f.session.noteFileAccess({ handle: a.handle, externalLock: true })
+    f.queueOpen({ ...a, handle: 'duplicate', readonly: false, externalLock: false })
+    expect(await f.session.open()).toBe(true)
+    expect(f.editor.state.doc.id).toBe(a.id)
+    expect(f.session.status.fileReadonly).toBe(true)
+    expect(f.editor.readOnly).toBe(true)
+    expect(f.releaseDocument).toHaveBeenCalledWith({ handle: 'duplicate', forget: true })
+    f.session.noteFileAccess({ handle: a.handle, externalLock: false, readonly: false })
+    expect(f.editor.readOnly).toBe(false)
+  })
+})
