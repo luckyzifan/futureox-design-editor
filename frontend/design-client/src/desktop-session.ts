@@ -24,7 +24,7 @@ import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta, recoveryDelta } from './
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
-import { READONLY_HISTORY_MESSAGES, sourceReadonlyMessage } from './file-source-state'
+import { READONLY_HISTORY_MESSAGES, sourceReadonlyMessage, updateSourceAccess, type OpeningFile } from './file-source-state'
 import { interfacePreference } from './interface-preference'
 import { blankForLocale, duplicateName, type DesignDocument } from './model'
 import { consumeDocumentJsonSyntaxFailure } from './document-admission'
@@ -43,7 +43,7 @@ import {
   WORKSPACE_SWAP_ENTRIES,
   buildWorkspacePageEntry,
 } from './desktop-workspace-cache'
-import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, FileAccessNotice, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
 import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
 import { attachPageHideListener, buildPersistedWorkspaceSession, prunePersistedWorkspaceTab, readPersistedWorkspaceSession, resolveRestorableWorkspaceTabs, WorkspaceSessionScopeResolver, writePersistedWorkspaceSession } from './workspace-session-restore'
@@ -199,7 +199,6 @@ export class DesktopSession {
     if (this.supportsWorkspace && this.canOpenWindow) prunePersistedWorkspaceTab(id, this.sessionScope.current)
     if (releaseBinding) this.releaseSourceBinding(id)
     else this.sourceBindings.delete(id)
-    this.sourceSavedGeneration.delete(id)
     this.sourceSavedText.delete(id)
     this.sourceDirtyDocuments.delete(id)
     this.externalChangedDocuments.delete(id)
@@ -213,7 +212,6 @@ export class DesktopSession {
   // resolves the path; the renderer only remembers which document it adopted.
   private readonly sourceBindings = new Map<string, { displayName: string; handle: string; sourceKey?: string }>()
   private readonly sourceReadonly = new Map<string, string>()
-  private readonly sourceSavedGeneration = new Map<string, number>()
   // Content-based disk dirtiness per document. It survives tab switches and
   // version recovery; only an acknowledged source write or verified undo to
   // the saved bytes clears it.
@@ -274,13 +272,63 @@ export class DesktopSession {
     this.failed({ status: 'error', code, message })
     return true
   }
-  private bindSource(id: string, handle: string, displayName: string, sourceKey: string | undefined, readonlyMessage: string | undefined, generation: number, savedText: DocumentText) {
-    this.releaseSourceBinding(id, handle)
-    this.sourceBindings.set(id, { handle, displayName, ...(sourceKey ? { sourceKey } : {}) })
-    this.applyReadonly(id, readonlyMessage)
-    this.sourceSavedGeneration.set(id, generation)
-    this.sourceDirtyDocuments.delete(id); this.externalChangedDocuments.delete(id); this.editedDocuments.delete(id)
-    this.sourceSavedText.set(id, savedText)
+  private async adoptFile(document: PreparedDocument, file: DesktopFile, mode: 'open' | 'copy' | 'revert' | 'reload', progress?: OpeningProgress) {
+    const { handle, displayName, sourceKey } = file, id = document.id
+    const portable = mode !== 'copy' && !this.bridge.source
+    const opening: OpeningFile = { handle: mode === 'copy' ? undefined : handle, portable,
+      readonlyMessage: mode === 'copy' ? undefined : sourceReadonlyMessage(file.readonly, file.externalLock) }
+    this.openingFile = opening
+    let awaitingGrant = false
+    try {
+      if (!this.load(document, portable || !this.supportsWorkspace, handle, displayName) || this.currentDocument.id !== id) return false
+      awaitingGrant = mode !== 'reload'
+      progress?.adopted()
+      // Capture the adopted disk version before waiting for the host. A later
+      // edit can already be in SQLite without ever reaching this file.
+      const bind = mode !== 'copy' && !!this.bridge.source
+      const saved = bind && opening.generation === this.generation
+        ? this.serializedText ?? (await this.captureSnapshot()).encoding : undefined
+      if (this.disposed || this.currentDocument.id !== id) return false
+      if (awaitingGrant) {
+        const accepted = await this.bridge.acceptDocument({ handle })
+        if (this.disposed || this.currentDocument.id !== id) return false
+        if (accepted.status !== 'ok') {
+          if (mode === 'revert') return accepted.status === 'cancelled' ? false : this.failed(accepted)
+          this.editor.notify('设计内容已打开，但文件句柄确认失败；请另存为设计文件', { key: 'openHandleUnavailable' })
+          return false
+        }
+        awaitingGrant = false
+      }
+      if (!bind) return true
+      this.releaseSourceBinding(id, handle)
+      this.sourceBindings.set(id, { handle, displayName, ...(sourceKey ? { sourceKey } : {}) })
+      this.applyReadonly(id, opening.readonlyMessage)
+      if (this.externalChange) this.externalChangedDocuments.add(id); else this.externalChangedDocuments.delete(id)
+      if (this.fileMissing) this.sourceMissing.add(id); else this.sourceMissing.delete(id)
+      if (saved) this.sourceSavedText.set(id, saved)
+      else this.sourceSavedText.delete(id)
+      if (saved && opening.generation === this.generation && !hasPendingEdits(this.editor)) {
+        this.sourceDirtyDocuments.delete(id)
+        this.editedDocuments.delete(id)
+      } else this.sourceDirtyDocuments.add(id)
+      this.publish()
+      return true
+    } finally {
+      this.openingFile = undefined
+      if (awaitingGrant && !this.disposed && this.currentDocument.id === id) {
+        this.handle = this.sourceBindings.get(id)?.handle
+        this.baselineGeneration = null
+        this.setBaselineText(null)
+        this.baselineDocument = undefined
+        if (this.handle) {
+          this.sourceDirtyDocuments.add(id)
+          this.externalChangedDocuments.add(id)
+          this.externalChange = true
+          this.applyReadonly(id, opening.readonlyMessage ?? this.sourceReadonly.get(id))
+        }
+        this.publish()
+      }
+    }
   }
   private installTransferredSourceBinding(id: string, source: WindowSourceBinding) { const binding = normalizeWindowSourceBinding(source); if (!binding) return false; this.sourceBindings.set(id, { handle: binding.handle, displayName: binding.displayName, ...(binding.sourceKey ? { sourceKey: binding.sourceKey } : {}) }); this.applyReadonly(id, sourceReadonlyMessage(binding.readonly, binding.externalLock)); if (binding.dirty) this.sourceDirtyDocuments.add(id); else this.sourceDirtyDocuments.delete(id); if (binding.externalChanged) this.externalChangedDocuments.add(id); else this.externalChangedDocuments.delete(id); if (id === this.currentDocument.id) this.externalChange = !!binding.externalChanged; return true }
   hasPendingWorkspaceTab(id: string) { return this.pendingTab?.id === id }
@@ -841,28 +889,19 @@ export class DesktopSession {
     this.publish()
   }
   private fileAccessVersion = 0
-  noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean; missing?: boolean }) {
-    if (access.sourceKind && access.sourceKind !== 'portable') return // large/native source events never belong to an unrelated .fd editor
-    if (!access.handle) return
-    const nextReadonlyMessage = access.readonly !== undefined || access.externalLock !== undefined ? sourceReadonlyMessage(access.readonly, access.externalLock) : undefined
-    let matchedCurrent = this.portableFile && this.handle === access.handle
-    for (const [docId, binding] of this.sourceBindings) {
-      if (binding.handle === access.handle) {
-        if (access.changed && !access.missing) this.externalChangedDocuments.add(docId)
-        if (access.missing !== undefined) { if (access.missing) this.sourceMissing.add(docId); else this.sourceMissing.delete(docId) }
-        if (access.readonly !== undefined || access.externalLock !== undefined) {
-          if (nextReadonlyMessage) this.sourceReadonly.set(docId, nextReadonlyMessage)
-          else this.sourceReadonly.delete(docId)
-        }
-        if (docId === this.currentDocument.id) matchedCurrent = true
-      }
-    }
-    if (!matchedCurrent) return
+  noteFileAccess(access: FileAccessNotice) {
+    const update = updateSourceAccess(access, {
+      id: this.currentDocument.id, handle: this.handle, portable: this.portableFile, opening: this.openingFile,
+      bindings: this.sourceBindings, readonlyMessages: this.sourceReadonly,
+      changed: this.externalChangedDocuments, missing: this.sourceMissing,
+    })
+    if (!update) return
     this.fileAccessVersion++
-    if (access.missing !== undefined) this.fileMissing = !!access.missing; if (access.changed && !access.missing) this.externalChange = true
-    if (access.readonly !== undefined || access.externalLock !== undefined) {
-      this.fileReadonly = !!nextReadonlyMessage
-      this.editor.setMutationRestriction?.(nextReadonlyMessage, 'file-readonly')
+    if (update.missing !== undefined) this.fileMissing = update.missing
+    if (update.changed) this.externalChange = true
+    if (update.permission) {
+      this.fileReadonly = !!update.readonlyMessage
+      this.editor.setMutationRestriction?.(update.readonlyMessage, 'file-readonly')
     }
     this.publish()
   }
@@ -910,22 +949,8 @@ export class DesktopSession {
       const restored = this.sourceBindings.has(id) && prepared.id !== id
         ? prepareDocument({ ...prepared.snapshot(), id })
         : prepared
-      const readonlyMessage = sourceReadonlyMessage(result.readonly, result.externalLock)
-      this.openingPortable = !this.bridge.source
-      this.openingReadonly = readonlyMessage
-      try {
-        if (!this.load(restored, !this.bridge.source || !this.supportsWorkspace, handle, result.displayName)) return false
-      } finally {
-        this.openingPortable = false
-        this.openingReadonly = undefined
-      }
-      this.externalChangedDocuments.delete(id)
-      this.sourceMissing.delete(id)
-      this.fileMissing = false
-      progress?.adopted()
+      if (!await this.adoptFile(restored, result, 'reload', progress)) return false
       if (this.bridge.source) {
-        const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-        this.bindSource(this.currentDocument.id, result.handle, result.displayName, result.sourceKey, readonlyMessage, this.generation, savedText)
         if (this.bridge.workspace) await this.persistCurrentWorkspace()
         await this.updateRecovery()
         this.publish()
@@ -1165,8 +1190,7 @@ export class DesktopSession {
   private recoveryPaused = false
   private workspaceBusyRetries = 0
   private portableFile = false
-  private openingPortable = false
-  private openingReadonly?: string
+  private openingFile?: OpeningFile
   private fileReadonly = false; private fileMissing = false; private externalChange = false; private sourceChanged = false
   private workspaceWritable?: boolean
   private workspaceWriteBlocked = false
@@ -1789,33 +1813,9 @@ export class DesktopSession {
           return existing.status === 'cancelled' ? false : this.failed(existing)
         }
       }
-      const readonlyMessage = importedCopy ? undefined : sourceReadonlyMessage(readonly, externalLock)
-      this.openingPortable = !importedCopy && !this.bridge.source
-      this.openingReadonly = readonlyMessage
       if (importedCopy) void this.bridge.releaseDocument?.({ handle })
-      const loaded = this.load(document, (!importedCopy && !this.bridge.source) || !this.supportsWorkspace, handle, displayName)
-      this.openingPortable = false
-      this.openingReadonly = undefined
-      if (!loaded) return false
-      const adoptedGeneration = this.generation
-      const adoptedId = this.currentDocument.id
-      progress?.adopted()
-      // Publish the validated canvas synchronously before pinning its grant. No awaited gap
-      // can authorize discarding a newer edit, and later IPC commands cannot overtake this one.
-      const accepted = await this.bridge.acceptDocument({ handle })
-      if (accepted.status !== 'ok') {
-        this.handle = undefined
-        this.baselineGeneration = null
-        this.setBaselineText(null)
-        this.baselineDocument = undefined
-        this.publish()
-        this.editor.notify('设计内容已打开，但文件句柄确认失败；请另存为设计文件', { key: 'openHandleUnavailable' })
-        return false
-      }
-      if (!importedCopy && this.bridge.source) {
-        const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-        this.bindSource(adoptedId, handle, displayName, sourceKey, readonlyMessage, adoptedGeneration, savedText)
-      }
+      const file = { handle, displayName, sourceKey, readonly, externalLock }
+      if (!await this.adoptFile(document, file, importedCopy ? 'copy' : 'open', progress)) return false
       await this.updateRecovery()
       if (this.supportsWorkspace && this.error) return false
       this.editor.notify(importedCopy ? '已导入独立本机副本；原文件与已有文档均已保留' : '已打开本机设计文件')
@@ -2032,7 +2032,7 @@ export class DesktopSession {
     this.unsubscribeEdits?.()
     this.unsubscribeFile?.()
     this.sourceSavedText.clear()
-    this.sourceBindings.clear(); this.sourceReadonly.clear(); this.sourceMissing.clear(); this.sourceSavedGeneration.clear(); this.sourceDirtyDocuments.clear(); this.externalChangedDocuments.clear(); this.editedDocuments.clear(); this.localDrafts.clear(); this.discardedDrafts.clear()
+    this.sourceBindings.clear(); this.sourceReadonly.clear(); this.sourceMissing.clear(); this.sourceDirtyDocuments.clear(); this.externalChangedDocuments.clear(); this.editedDocuments.clear(); this.localDrafts.clear(); this.discardedDrafts.clear()
   }
 
   private observe() {
@@ -2276,6 +2276,7 @@ export class DesktopSession {
     this.currentDocument = this.editor.authoredDocument ?? this.editor.state.doc
     this.currentVersion = this.editor.state.version
     this.advanceGeneration()
+    if (unchangedAdoption && this.openingFile) this.openingFile.generation = this.generation
     // An imported document is still dirty until storage acknowledges it, but
     // its exact post-layout bytes already exist. Reuse them for the first save
     // instead of cloning the whole object through the desktop codec again.
@@ -2304,9 +2305,9 @@ export class DesktopSession {
     this.baselineDocument = persistedUnchanged && certifiedJson === undefined ? this.currentDocument : undefined
     const sourceBinding = !handle ? this.sourceBindings.get(adoptedId) : undefined
     this.handle = handle ?? sourceBinding?.handle
-    this.portableFile = !!handle && this.openingPortable
-    this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId); this.fileMissing = this.sourceMissing.has(adoptedId); this.sourceChanged = false
-    const readonlyMessage = handle ? this.openingReadonly : this.sourceReadonly.get(adoptedId)
+    this.portableFile = !!handle && !!this.openingFile?.portable
+    this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId); this.fileMissing = !handle && this.sourceMissing.has(adoptedId); this.sourceChanged = false
+    const readonlyMessage = handle ? this.openingFile?.readonlyMessage : this.sourceReadonly.get(adoptedId)
     if (readonlyMessage) {
       this.fileReadonly = true
       this.editor.setMutationRestriction?.(readonlyMessage, 'file-readonly')
@@ -2350,7 +2351,7 @@ export class DesktopSession {
     }
     const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
     if (diskBound && !saveAs && this.fileReadonly) {
-      this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
+      this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingFile?.readonlyMessage || '此文件为只读或已锁定，请另存为副本')
       return false
     }
     if (diskBound && !saveAs && this.fileMissing) { this.editor.notify('文件已从磁盘删除或移动。可另存为副本。', { key: 'diskFileChanged' }); return false }
@@ -2420,7 +2421,6 @@ export class DesktopSession {
       this.releaseSourceBinding(document.id, result.handle)
       this.sourceBindings.set(document.id, { handle: result.handle, displayName: result.displayName, ...(result.sourceKey ? { sourceKey: result.sourceKey } : {}) })
       this.applyReadonly(document.id, undefined)
-      this.sourceSavedGeneration.set(document.id, snapshotGeneration)
       this.sourceSavedText.set(document.id, encoding)
       if (!changedSinceCapture) {
         this.sourceDirtyDocuments.delete(document.id)
@@ -2468,7 +2468,6 @@ export class DesktopSession {
     // Only the exact submitted bytes reached the disk. A newer edit stays dirty to the source.
     const changedSinceCapture = this.generation !== snapshotGeneration || this.currentDocument.id !== document.id || hasPendingEdits(this.editor)
     if (this.sourceBindings.get(document.id) === binding) {
-      this.sourceSavedGeneration.set(document.id, snapshotGeneration)
       this.sourceSavedText.set(document.id, encoding)
       if (!changedSinceCapture) {
         this.sourceDirtyDocuments.delete(document.id)
@@ -2493,13 +2492,12 @@ export class DesktopSession {
     return true
   }
 
-  /** Reloads the bound disk file. Choosing Save first writes the canvas back,
-   * so the reload reads exactly the bytes the user just confirmed. */
+  /** Revert discards only the version shown in the confirmation. */
   revert() {
+    const id = this.currentDocument.id, binding = this.sourceBindings.get(id), requested = this.generation
     return this.run('recover', async () => {
       const source = this.bridge.source
-      const id = this.currentDocument.id
-      const binding = this.sourceBindings.get(id)
+      if (!this.authorized(requested) || this.sourceBindings.get(id) !== binding) return false
       if (!source?.open || !binding) {
         this.editor.notify('当前设计未关联磁盘文件，没有可恢复的上次保存版本', { key: 'noDiskVersion' })
         return false
@@ -2507,32 +2505,24 @@ export class DesktopSession {
       if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return false
       if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后恢复', { key: 'restoreDuringDrag' }); return false }
       if (!commitPendingEdits(this.editor)) return false
-      const shown = this.generation
-      if (this.dirty || this.sourceDirty) {
-        // Revert discards the canvas. The primary action must reload the disk
-        // snapshot, never write the unwanted edits back to the source file.
-        const decision = await this.promptLeave('revert', this.currentDocument.name)
-        if (decision === 'cancel') return false
-        if (!this.authorized(shown)) return false
-      }
-      const confirmed = this.generation
+      const canvas = this.currentCanvas(), access = this.fileAccessVersion
+      const current = () => canvas() && access === this.fileAccessVersion && this.sourceBindings.get(id) === binding
+      if ((this.dirty || this.sourceDirty) && await this.promptLeave('revert', this.currentDocument.name) === 'cancel') return false
+      if (!current()) return false
       const result = await source.open({ handle: binding.handle })
-      if (result.status === 'cancelled') return false
-      if (result.status !== 'ok') return this.failed(result)
-      const prepared = await this.parse(result.documentJson)
-      if (!this.authorized(confirmed)) return false
-      // A working copy may have forked the portable ID on its first import.
-      const restored = prepared.id === id ? prepared : prepareDocument({ ...prepared.snapshot(), id })
-      const readonlyMessage = sourceReadonlyMessage(result.readonly, result.externalLock)
-      this.openingReadonly = readonlyMessage
-      const loaded = this.load(restored, !this.supportsWorkspace, result.handle, result.displayName)
-      this.openingReadonly = undefined
-      if (!loaded) return false
-      const generation = this.generation
-      const accepted = await this.bridge.acceptDocument({ handle: result.handle })
-      if (accepted.status !== 'ok') return accepted.status === 'cancelled' ? false : this.failed(accepted)
-      const savedText = this.serializedText ?? (await this.captureSnapshot()).encoding
-      this.bindSource(id, result.handle, result.displayName, result.sourceKey, readonlyMessage, generation, savedText)
+      if (result.status !== 'ok') return result.status === 'cancelled' || !current() ? false : this.failed(result)
+      let adopted = false
+      try {
+        if (!current()) return false
+        this.assertFile(result)
+        const prepared = await this.parse(result.documentJson)
+        if (!current()) return false
+        const restored = prepared.id === id ? prepared : prepareDocument({ ...prepared.snapshot(), id })
+        adopted = await this.adoptFile(restored, result, 'revert')
+        if (!adopted) return false
+      } finally {
+        if (!adopted && result.handle !== binding.handle) this.forgetHandle(result.handle)
+      }
       if (this.bridge.workspace && !(await this.persistCurrentWorkspace())) return false
       await this.updateRecovery()
       this.editor.notify('已恢复到上次保存的磁盘文件版本', { key: 'diskRestored' })
