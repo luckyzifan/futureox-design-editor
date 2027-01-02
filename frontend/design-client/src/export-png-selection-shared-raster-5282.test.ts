@@ -3,7 +3,8 @@
 // page/layers/document, and recover cleanly from a stale-revision failure.
 import { readFile } from 'node:fs/promises'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { blank, node, paint, type DesignDocument } from './model'
+import { encodePngDataUri } from './png-rgba'
+import { blank, node, paint, stroke, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { Editor } from './engine'
 import { prepareDocument } from './prepared-document'
@@ -176,6 +177,110 @@ test('#8080 menu PNG skips large Sketch archive bytes without changing shared ra
     expect(archive[key] === data).toBe(true)
     expect(workers[0].documentUnits).toBeGreaterThan(0)
     expect(workers[0].documentUnits).toBeLessThan(data.length)
+  } finally {
+    owner.dispose()
+    editor.dispose()
+  }
+})
+
+test('#8080 a small saving or an invalid asset key keeps the original PNG input', () => {
+  const uri = 'data:image/png;base64,' + 'A'.repeat(1024 * 1024)
+  for (const key of [RASTER_KEY, 'images/invalid']) {
+    const doc = blank('No replacement')
+    const item = node('rectangle')
+    doc.designSystem = { ...emptySystem(), rasterAssets: { [key]: uri } }
+    item.fills = Array.from({ length: key === RASTER_KEY ? 1 : 18 }, () => ({ ...paint('#ffffff', 'image'), image: uri }))
+    doc.nodes[item.id] = item
+    doc.pages[0].children = [item.id]
+    expect(freezeOwnedDocument(doc)).toBe(true)
+    expect(pngRenderDocument(doc)).toBe(doc)
+  }
+})
+
+test('#8080 only identical inline stills share existing raster keys in the immutable PNG snapshot', () => {
+  const doc = blank('Inline and referenced')
+  doc.schemaVersion = 38
+  const uri = 'data:image/png;base64,' + 'A'.repeat(1024 * 1024)
+  const different = uri.slice(0, -4) + 'BAAA'
+  const second = RASTER_KEY.slice(0, -1) + '2'
+  const poster = { ...paint('#ffffff', 'image'), image: uri, video: 'data:video/mp4;base64,AA==' }
+  doc.designSystem = { ...emptySystem(), rasterAssets: { [RASTER_KEY]: uri, [second]: different } }
+  const untouched = node('rectangle')
+  doc.nodes[untouched.id] = untouched
+  const ids: string[] = []
+  for (let i = 0; i < 10; i++) {
+    const item = node('rectangle')
+    const fill = { ...paint('#ffffff', 'image'), image: uri, opacity: 0.4 }
+    item.fills = [fill, poster, { ...fill, image: different }, { ...fill, image: uri.slice(0, -4) + 'CAAA' }]
+    item.strokes = [{ ...stroke(), paint: fill }]
+    ids.push(item.id)
+    doc.nodes[item.id] = item
+  }
+  doc.pages[0].children = [untouched.id, ...ids]
+  expect(pngRenderDocument(doc)).toBe(doc)
+  expect(freezeOwnedDocument(doc)).toBe(true)
+  const snapshot = pngRenderDocument(doc)
+  expect(snapshot).not.toBe(doc)
+  expect(immutableDocument(snapshot)).toBe(true)
+  expect(snapshot.designSystem).toBe(doc.designSystem)
+  expect(snapshot.nodes[untouched.id]).toBe(untouched)
+  for (const id of ids) {
+    const source = doc.nodes[id], result = snapshot.nodes[id]
+    expect(result.fills[0]).toEqual({ ...source.fills[0], image: RASTER_KEY })
+    expect(result.fills[1]).toBe(poster)
+    expect(result.fills[2].image).toBe(second)
+    expect(result.fills[3]).toBe(source.fills[3])
+    expect(result.strokes[0].paint.image).toBe(RASTER_KEY)
+    expect(source.fills[0].image === uri && source.strokes[0].paint.image === uri).toBe(true)
+  }
+})
+
+test('#8080 a mixed paged FD sends one raster to the PNG worker and matches the unmodified software render', async () => {
+  installEnvironment()
+  const pixels = new Uint8Array(256 * 256 * 4)
+  let seed = 37
+  for (let i = 0; i < pixels.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    pixels[i] = seed >>> 24
+  }
+  const uri = encodePngDataUri(256, 256, pixels)
+  const doc = blank('Mixed pages')
+  doc.schemaVersion = 38
+  doc.designSystem = { ...emptySystem(), rasterAssets: { [RASTER_KEY]: uri } }
+  doc.pages.push({ ...doc.pages[0], id: crypto.randomUUID(), name: 'Other', children: [] })
+  for (let i = 0; i < 512; i++) {
+    const item = node('rectangle', 4, 4, 32, 32)
+    if (i <= 50) item.fills = [{ ...paint('#ffffff', 'image'), image: i === 50 ? RASTER_KEY : uri }]
+    doc.pages[i === 0 ? 0 : 1].children.push(item.id)
+    doc.nodes[item.id] = item
+  }
+  const editor = new Editor(blank('Initial'))
+  expect(editor.load(prepareDocument(doc))).toBe(true)
+  const original = editor.state.doc
+  const assets: Blob[] = []
+  const owner = new ExportOwner({
+    createObjectURL: blob => { assets.push(blob); return 'blob:mixed' },
+    revokeObjectURL: () => {},
+  })
+  owner.activate(editor)
+  try {
+    const id = doc.pages[0].children[0]
+    expect(original.nodes[id].fills[0].image === uri).toBe(true)
+    await exportActions(editor, owner).generateExport('png')
+    expect(assets, editor.state.message).toHaveLength(1)
+    const bytes = Buffer.from(await assets[0].arrayBuffer())
+    const reference = new VectorEngine()
+    try {
+      reference.load_document(JSON.stringify(original))
+      const expected = reference.render_region_png(JSON.stringify({
+        pageId: doc.pages[0].id, bounds: { x: -36, y: -36, width: 112, height: 112 }, scale: 2,
+      }))
+      expect(bytes.equals(Buffer.from(expected))).toBe(true)
+    } finally { reference.free() }
+    expect(editor.state.doc).toBe(original)
+    expect(original.nodes[id].fills[0].image === uri).toBe(true)
+    expect(workers[0].documentUnits).toBeGreaterThan(uri.length)
+    expect(workers[0].documentUnits).toBeLessThan(uri.length * 4)
   } finally {
     owner.dispose()
     editor.dispose()
